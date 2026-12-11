@@ -120,3 +120,11 @@ async def test_prompt_over_the_cap_is_rejected_rather_than_truncated():
     async with build_client(MockProvider(chunks=["ok"])) as client:
         response = await client.post("/v1/generate", json={"prompt": "x" * 100_001})
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
+async def test_interactive_api_docs_are_not_served(path):
+    """FastAPI's schema and docs pages are switched off: unauthenticated, and no client needs them."""
+    async with build_client(MockProvider()) as client:
+        response = await client.get(path)
+    assert response.status_code == 404

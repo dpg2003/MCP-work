@@ -99,7 +99,15 @@ def create_app(
             if app.state.owns_client:
                 await app.state.client.aclose()
 
-    app = FastAPI(title="LLM gateway: rate limiting and model fallback", lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: they are unauthenticated, and on this
+    # gateway they would sit outside both API-key auth and rate limiting.
+    app = FastAPI(
+        title="LLM gateway: rate limiting and model fallback",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     if registry is not None:
         app.state.registry = registry

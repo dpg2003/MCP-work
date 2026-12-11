@@ -148,3 +148,10 @@ async def test_shutdown_does_not_lose_an_in_flight_admission(db_path, clock):
         assert limiter.usage("t") == 2_000
     finally:
         limiter.close()
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
+async def test_interactive_api_docs_are_not_served(ops_client, path):
+    """FastAPI's schema and docs pages are switched off: unauthenticated, and no client needs them."""
+    response = await ops_client.get(path)
+    assert response.status_code == 404

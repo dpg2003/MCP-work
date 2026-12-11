@@ -329,7 +329,15 @@ def create_app(
             if app.state.injected_client is None and app.state.client is not None:
                 await app.state.client.aclose()
 
-    app = FastAPI(title="MCP security gateway", lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: an unauthenticated schema endpoint
+    # would advertise the gateway's surface to anyone, and no client needs it.
+    app = FastAPI(
+        title="MCP security gateway",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.downstream_url = downstream_url or os.environ.get(
         "DOWNSTREAM_URL", DEFAULT_DOWNSTREAM_URL
     )

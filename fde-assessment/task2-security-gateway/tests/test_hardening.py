@@ -233,3 +233,10 @@ async def test_unforwardable_json_is_a_parse_error_not_a_500(client, body):
 def test_parse_request_body_accepts_ordinary_unicode():
     """The round-trip check must not reject real non-ASCII text, only unencodable strings."""
     assert gateway.parse_request_body('{"q": "Grüße 東京 🚀"}'.encode()) == {"q": "Grüße 東京 🚀"}
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
+async def test_interactive_api_docs_are_not_served(client, path):
+    """FastAPI's schema and docs pages are switched off: unauthenticated, and no client needs them."""
+    response = await client.get(path)
+    assert response.status_code == 404

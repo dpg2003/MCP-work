@@ -102,7 +102,14 @@ def create_app(provider=None, max_hold: int = DEFAULT_MAX_HOLD) -> FastAPI:
             chunk boundaries; defaults to the one named by ``LLM_PROVIDER``.
         max_hold: Passed through to the redactor as the split-width guarantee.
     """
-    app = FastAPI(title="LLM gateway with PII redaction")
+    # No /docs, /redoc or /openapi.json: they are unauthenticated and serve
+    # nothing a gateway client needs.
+    app = FastAPI(
+        title="LLM gateway with PII redaction",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.state.provider = provider or provider_from_env()
     app.state.max_hold = max_hold
 
