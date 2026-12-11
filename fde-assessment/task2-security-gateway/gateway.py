@@ -113,6 +113,36 @@ def _extract_id(message: Any) -> Any:
     return None
 
 
+def _reject_constant(name: str) -> Any:
+    """``parse_constant`` hook: NaN, Infinity and -Infinity are not JSON."""
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def parse_request_body(raw: bytes) -> Any:
+    """Decode a request body, raising ``ValueError`` for anything not forwardable.
+
+    Three inputs that ``json.loads`` alone lets through, or fails on with
+    something other than ``ValueError``, would otherwise surface as a plain 500:
+
+    * deep nesting (``[[[[...``), which raises ``RecursionError``;
+    * ``NaN`` / ``Infinity``, which Python accepts but httpx refuses to encode
+      when forwarding (``allow_nan=False``);
+    * lone surrogates (``"\\ud800"``), which decode to a ``str`` that cannot be
+      encoded as UTF-8 on the way downstream.
+
+    The round trip below encodes the payload exactly as httpx will, so anything
+    that cannot be forwarded fails here, as a parse error.
+    """
+    try:
+        payload = json.loads(raw, parse_constant=_reject_constant)
+        json.dumps(payload, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    except RecursionError as exc:
+        raise ValueError("JSON nested too deeply") from exc
+    except UnicodeError as exc:
+        raise ValueError("JSON string is not valid Unicode") from exc
+    return payload
+
+
 def _looks_like_request(message: Any) -> bool:
     """Whether ``message`` is structurally a JSON-RPC 2.0 request.
 
@@ -308,7 +338,7 @@ def create_app(
                 status_code=413,
             )
         try:
-            payload = json.loads(raw)
+            payload = parse_request_body(raw)
         except ValueError:
             return JSONResponse(error_response(None, PARSE_ERROR, "Parse error"), status_code=400)
 

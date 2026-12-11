@@ -209,3 +209,27 @@ async def test_gateway_starts_with_a_valid_secret():
     assert [message["type"] for message in sent] == [
         "lifespan.startup.complete", "lifespan.shutdown.complete",
     ]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"[" * 200_000,
+        b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"x":NaN}}',
+        b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"x":-Infinity}}',
+        b'{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"x":"\\ud800"}}',
+    ],
+    ids=["deep-nesting", "nan", "negative-infinity", "lone-surrogate"],
+)
+async def test_unforwardable_json_is_a_parse_error_not_a_500(client, body):
+    """Bodies json.loads mishandles or httpx cannot re-encode get -32700 / 400, with no auth needed."""
+    response = await client.post(
+        "/mcp", content=body, headers={"Content-Type": "application/json"}
+    )
+    assert response.status_code == 400
+    assert response.json()["error"] == {"code": -32700, "message": "Parse error"}
+
+
+def test_parse_request_body_accepts_ordinary_unicode():
+    """The round-trip check must not reject real non-ASCII text, only unencodable strings."""
+    assert gateway.parse_request_body('{"q": "Grüße 東京 🚀"}'.encode()) == {"q": "Grüße 東京 🚀"}
