@@ -138,7 +138,7 @@ reviews the transcript — but redacting the answer the user asked for. So:
   `123456789` is left alone.
 - **Cards** are 13–19 digits, unseparated or in a standard grouping — 4-4-4-4
   with an optional 1–3 digit fifth group, 4-4-4-x, or Amex/Diners 4-6-x — with
-  a single space or hyphen between groups (mixing them is fine; 8-8 is not a
+  a single separator between groups (mixing them is fine; 8-8 is not a
   card layout and is not matched), then a **Luhn** checksum. That is what
   stops a 16-digit order number being redacted. Fixed groups stop a card
   absorbing a neighbouring expiry, CVV or quantity (`4111 1111 1111 1111 12/28`),
@@ -146,6 +146,11 @@ reviews the transcript — but redacting the answer the user asked for. So:
   tries its 16-digit reading, then resumes one character in rather than after
   it, so `1234 4111 1111 1111 1111` is still caught. Dots are not accepted as
   separators, so `192.168.1.1` and `v1.2.3` cannot match.
+- **Separators** (SSNs and cards) are a space or hyphen, or the typographic
+  forms used to keep a number on one line: no-break space (U+00A0), narrow
+  no-break space (U+202F), thin space (U+2009) and non-breaking hyphen
+  (U+2011). `4111 1111 1111 1111` written with no-break spaces is caught.
+  Dots, slashes and en dashes are not separators.
 - **Emails** require a dot-separated TLD of 2–63 letters, so `user@localhost`
   and `@mentions` do not match.
 

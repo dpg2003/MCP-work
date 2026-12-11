@@ -77,10 +77,18 @@ DEFAULT_MAX_HOLD = 256
 # and "@mentions" do not match.
 EMAIL = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,63}"
 
+# Group separator for SSNs and cards: a space or hyphen, plus the typographic
+# forms a model or a word processor emits for "keep this number on one line" --
+# no-break space U+00A0, narrow no-break space U+202F, thin space U+2009 and
+# non-breaking hyphen U+2011. Without them "4111\u00a01111\u00a01111\u00a01111"
+# reads as four short digit runs and is never redacted. Dots, slashes and
+# en dashes are still not separators (IP addresses, dates, ranges).
+SEP = r"[ \-\u00a0\u2009\u2011\u202f]"
+
 # SSN: the 3-2-4 grouping with an explicit separator. A bare 9-digit run is NOT
 # matched -- that is a product code, an order number, or a phone number far more
 # often than it is an SSN.
-SSN = r"\b\d{3}(?P<ssn_sep>[- ])\d{2}(?P=ssn_sep)\d{4}\b"
+SSN = rf"\b\d{{3}}(?P<ssn_sep>{SEP})\d{{2}}(?P=ssn_sep)\d{{4}}\b"
 
 # Card: 13-19 digits in a real PAN layout, then a Luhn check (see _passes_luhn).
 # Either unseparated, or grouped 4-4-4-4-x (17-19 digits), 4-4-4-x (13-19) or
@@ -95,8 +103,8 @@ SSN = r"\b\d{3}(?P<ssn_sep>[- ])\d{2}(?P=ssn_sep)\d{4}\b"
 CARD = (
     r"\b(?:"
     r"\d{13,19}"
-    r"|\d{4}[ -]\d{4}[ -]\d{4}[ -](?:\d{4}[ -]\d{1,3}|\d{1,7})"
-    r"|\d{4}[ -]\d{6}[ -]\d{4,5}"
+    rf"|\d{{4}}{SEP}\d{{4}}{SEP}\d{{4}}{SEP}(?:\d{{4}}{SEP}\d{{1,3}}|\d{{1,7}})"
+    rf"|\d{{4}}{SEP}\d{{6}}{SEP}\d{{4,5}}"
     r")\b"
 )
 
@@ -105,7 +113,7 @@ CARD = (
 # The longer reading is tried first, so a mistake over-redacts a CVV rather than
 # leaking the tail of a 19-digit card; this is the fallback when it fails.
 _CARD_FIRST_FOUR_GROUPS = re.compile(
-    r"(?P<card>\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4})(?=[ -]\d)"
+    rf"(?P<card>\d{{4}}{SEP}\d{{4}}{SEP}\d{{4}}{SEP}\d{{4}})(?={SEP}\d)"
 )
 
 # The full alternation, and two cheaper specialisations of it.
@@ -172,8 +180,8 @@ def _pattern_for(text: str) -> re.Pattern[str] | None:
 PARTIAL = re.compile(
     r"(?:"
     r"[A-Za-z0-9._%+\-]++(?:@[A-Za-z0-9.\-]*+)?"    # email: local part, maybe @domain-so-far
-    r"|\d{1,3}+(?:[- ]\d{0,2}+(?:[- ]\d{0,4}+)?)?"  # ssn: 3-2-4 built up
-    r"|\d(?:[ -]?\d)*+[ -]?+"                       # card: digit run, maybe trailing separator
+    rf"|\d{{1,3}}+(?:{SEP}\d{{0,2}}+(?:{SEP}\d{{0,4}}+)?)?"  # ssn: 3-2-4 built up
+    rf"|\d(?:{SEP}?\d)*+{SEP}?+"                       # card: digit run, maybe trailing separator
     r")\Z"
 )
 

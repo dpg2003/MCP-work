@@ -83,7 +83,12 @@ def test_card_split_mid_group():
     assert out == f"card {REPLACEMENT} end"
 
 
-ALL_SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX]
+# Typographic separators: no-break space, narrow no-break space, non-breaking hyphen.
+VISA_NBSP = VISA_SPACED.replace(" ", "\u00a0")
+SSN_NARROW_NBSP = SSN.replace("-", "\u202f")
+AMEX_NB_HYPHEN = "3782\u2011822463\u201110005"
+
+ALL_SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX, VISA_NBSP, SSN_NARROW_NBSP, AMEX_NB_HYPHEN]
 
 # Every interior split point of every secret, generated per-secret so the
 # parametrization covers each one exactly to its own length -- no skipped
@@ -484,4 +489,28 @@ def test_pii_written_in_non_ascii_digits_is_redacted(text):
 def test_luhn_still_filters_non_ascii_digit_runs():
     """A 16-digit full-width run that fails Luhn is left alone, exactly like its ASCII form."""
     text = "order １２３４５６７８１２３４５６７８ shipped"
+    assert redact_complete(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["card 4111\u00a01111\u00a01111\u00a01111 ok", "card 4111\u202f1111\u202f1111\u202f1111 ok",
+     "card 4111\u20091111\u20091111\u20091111 ok", "ssn 123\u00a045\u00a06789 ok",
+     "amex 3782\u2011822463\u201110005 ok"],
+    ids=["nbsp-card", "narrow-nbsp-card", "thin-space-card", "nbsp-ssn", "nb-hyphen-amex"],
+)
+def test_typographic_separators_are_recognised(text):
+    """No-break, narrow no-break and thin spaces, and the non-breaking hyphen, separate groups like a space."""
+    assert redact_complete(text).count(REPLACEMENT) == 1
+    assert stream_through(list(text)) == redact_complete(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["ip 192.168.001.001", "date 2026/12/11", "range 1234\u20135678\u20139012\u20133456",
+     "ssn 123\u00a045-6789"],
+    ids=["dots", "slashes", "en-dash", "mixed-ssn-separators"],
+)
+def test_other_punctuation_is_still_not_a_separator(text):
+    """Dots, slashes and en dashes stay non-separators, and an SSN still needs one consistent separator."""
     assert redact_complete(text) == text

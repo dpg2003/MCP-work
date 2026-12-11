@@ -35,7 +35,8 @@ def reference_matches(text: str) -> list[tuple[int, int, str]]:
         if match.groupdict().get("card") is None or _is_card(group):
             out.append((start, match.end(), group))
             position = match.end()
-        elif re.fullmatch(r"\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{4}[ -]\d{1,3}", group) and _is_card(group[:19]):
+        elif re.fullmatch(r"\d{4}(?:[ \-\u00a0\u2009\u2011\u202f]\d{4}){3}[ \-\u00a0\u2009\u2011\u202f]\d{1,3}", group) \
+                and _is_card(group[:19]):
             out.append((start, start + 19, group[:19]))
             position = start + 19
         else:
@@ -116,7 +117,7 @@ def test_digit_run_no_longer_takes_the_quadratic_email_path():
 # --------------------------------------------------------------------------
 # Randomised differential testing
 # --------------------------------------------------------------------------
-ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀"
+ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011"
 
 SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX,
            "a@b.cc", "x.y+z%1@sub.domain.co.uk", "987 65 4321", "4111-1111-1111-1111"]

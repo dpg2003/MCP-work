@@ -21,8 +21,8 @@ from redactor import CARD, DEFAULT_MAX_HOLD, PARTIAL, _partial_prefix_start
 REFERENCE = re.compile(
     r"(?:"
     r"[A-Za-z0-9._%+\-]+(?:@[A-Za-z0-9.\-]*)?"
-    r"|\d{1,3}(?:[- ]\d{0,2}(?:[- ]\d{0,4})?)?"
-    r"|\d(?:[ -]?\d)*[ -]?"
+    r"|\d{1,3}(?:[ \-\u00a0\u2009\u2011\u202f]\d{0,2}(?:[ \-\u00a0\u2009\u2011\u202f]\d{0,4})?)?"
+    r"|\d(?:[ \-\u00a0\u2009\u2011\u202f]?\d)*[ \-\u00a0\u2009\u2011\u202f]?"
     r")\Z"
 )
 
@@ -96,7 +96,7 @@ def test_hold_back_covers_every_prefix_of_every_card_layout(card):
 # --------------------------------------------------------------------------
 # Randomised
 # --------------------------------------------------------------------------
-ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀"
+ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011"
 
 
 def test_random_strings_match_the_backtracking_form():
