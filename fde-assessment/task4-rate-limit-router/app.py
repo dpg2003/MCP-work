@@ -380,10 +380,27 @@ def create_app(
     return app
 
 
-app = create_app()
+_app: FastAPI | None = None
+
+
+def __getattr__(name: str) -> Any:
+    """Build the module-level ``app`` on first access rather than at import.
+
+    ``uvicorn app:app`` and ``from app import app`` both resolve the attribute
+    through here (PEP 562), so they behave exactly as before. What changes is
+    that a bare ``import app`` -- every test module that only wants
+    ``create_app`` -- no longer opens ``rate_limit.sqlite3`` in the working
+    directory or logs the demo-tenants warning as a side effect.
+    """
+    if name == "app":
+        global _app
+        if _app is None:
+            _app = create_app()
+        return _app
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":  # pragma: no cover
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8080")))
+    uvicorn.run(__getattr__("app"), host="127.0.0.1", port=int(os.environ.get("PORT", "8080")))

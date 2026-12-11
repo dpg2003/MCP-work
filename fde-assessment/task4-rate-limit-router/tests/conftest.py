@@ -27,6 +27,18 @@ class FakeClock:
         self.now += seconds
 
 
+@pytest.fixture(autouse=True)
+def _default_db_in_tmp(tmp_path, monkeypatch):
+    """Point the default ``RATE_LIMIT_DB`` at the test's tmp dir.
+
+    Tests that call ``create_app()`` without injecting a limiter exercise the
+    default construction, which opens ``RATE_LIMIT_DB`` relative to the working
+    directory -- i.e. it wrote ``rate_limit.sqlite3`` into the source tree and
+    shared it between runs. Each test now gets its own.
+    """
+    monkeypatch.setenv("RATE_LIMIT_DB", str(tmp_path / "default-rate-limit.sqlite3"))
+
+
 @pytest.fixture
 def clock() -> FakeClock:
     """A controllable clock shared by a test and its limiter."""

@@ -235,3 +235,45 @@ def test_retry_after_header_rounds_up_and_never_says_zero():
     assert header(0.0)["Retry-After"] == "1"
     assert header(60)["Retry-After"] == "60"
     assert "Retry-After" not in header(None)
+
+
+def _python(code: str, cwd, env_extra: dict[str, str] | None = None):
+    """Run ``code`` in a fresh interpreter with ``cwd`` as working directory and this project importable."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    project = str(Path(__file__).resolve().parent.parent)
+    env = {k: v for k, v in os.environ.items() if k not in ("RATE_LIMIT_DB", "TENANTS_FILE")}
+    env["PYTHONPATH"] = project + os.pathsep + env.get("PYTHONPATH", "")
+    env.update(env_extra or {})
+    return subprocess.run([sys.executable, "-c", code], cwd=cwd, env=env,
+                          capture_output=True, text=True, timeout=60)
+
+
+def test_importing_the_module_has_no_side_effects(tmp_path):
+    """A bare import creates no database file and logs nothing; only create_app() does work."""
+    result = _python("import app; assert callable(app.create_app)", cwd=tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert list(tmp_path.iterdir()) == []
+    assert result.stderr == ""
+
+
+def test_the_module_level_app_is_still_available_on_demand(tmp_path):
+    """``from app import app`` (what uvicorn's app:app does) builds the app once, on first access."""
+    result = _python(
+        "import app\n"
+        "from app import app as first\n"
+        "assert app.app is first\n"
+        "assert first.title.startswith('LLM gateway')\n",
+        cwd=tmp_path,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "rate_limit.sqlite3").exists()
+
+
+def test_unknown_module_attributes_still_raise_attribute_error():
+    """The lazy hook only answers for ``app``; anything else is a normal AttributeError."""
+    with pytest.raises(AttributeError):
+        app_module.not_a_real_attribute  # noqa: B018
