@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 
 import httpx
@@ -382,3 +383,38 @@ async def test_a_single_timeout_costs_one_deadline_not_two():
         "a timeout is being retried"
     )
     assert slow.call_count == 1, "a timeout must not be retried"
+
+
+async def test_live_server_shuts_down_promptly_with_a_request_still_hanging():
+    """Teardown of the live-server fixture must not wait out a deliberately hung request.
+
+    Graceful shutdown used to wait for the open connection until the fixture's
+    10 s backstop, once per timeout test (30 s of the suite). Now bounded by
+    the 0.5 s grace period.
+    """
+    import asyncio
+
+    import httpx
+    from fastapi import FastAPI
+
+    from conftest import live_server
+
+    app = FastAPI()
+    hung = asyncio.Event()
+
+    @app.get("/hang")
+    async def hang():
+        """Never answers within the test."""
+        hung.set()
+        await asyncio.sleep(60)
+
+    async with httpx.AsyncClient(timeout=30) as client:
+        async with live_server(app) as base_url:
+            request = asyncio.create_task(client.get(f"{base_url}/hang"))
+            await asyncio.wait_for(hung.wait(), timeout=5)
+            start = time.perf_counter()
+        teardown = time.perf_counter() - start
+        request.cancel()
+        with contextlib.suppress(asyncio.CancelledError, httpx.HTTPError):
+            await request
+    assert teardown < 3.0, f"live_server teardown took {teardown:.2f}s"
