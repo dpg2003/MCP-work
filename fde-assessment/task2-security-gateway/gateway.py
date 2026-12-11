@@ -246,8 +246,10 @@ def authorize(message: dict[str, Any], principal: Principal | None,
         )
 
     if _is_privileged(name) and (principal is None or principal.role != ADMIN_ROLE):
+        # %r, not %s: the tool name is attacker-controlled, and a raw "\n"
+        # in it would let a caller forge extra lines in the security log.
         logger.warning(
-            "blocked privileged tool call name=%s subject=%s role=%s",
+            "blocked privileged tool call name=%r subject=%r role=%r",
             name,
             getattr(principal, "subject", None),
             getattr(principal, "role", None),

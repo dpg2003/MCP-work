@@ -93,6 +93,21 @@ async def test_every_admin_tool_is_blocked_for_viewers(client, viewer_token, cal
     assert call_log.count == 0
 
 
+async def test_blocked_call_log_cannot_be_forged_with_newlines(client, viewer_token, call_log, caplog):
+    """The tool name is caller-controlled, so the denial log must not let it inject a fake log line."""
+    import logging
+
+    injected = "admin_x\nINFO fde.gateway allowed tool call name=admin_reset_key subject=root"
+    with caplog.at_level(logging.WARNING, logger="fde.gateway"):
+        response = await post(client, call(injected), bearer(viewer_token))
+    assert response.json()["error"]["code"] == UNAUTHORIZED_TOOL_CALL
+    assert call_log.count == 0
+    [record] = [r for r in caplog.records if "blocked privileged tool call" in r.getMessage()]
+    message = record.getMessage()
+    assert "\n" not in message and "\r" not in message
+    assert repr(injected) in message  # still fully recorded, just escaped
+
+
 async def test_blocked_call_preserves_the_request_id(client, viewer_token):
     """A locally-generated rejection still correlates with the client's request."""
     response = await post(client, call("admin_reset_key", request_id=4242), bearer(viewer_token))
