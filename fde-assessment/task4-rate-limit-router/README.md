@@ -98,8 +98,8 @@ curl -sX POST localhost:9100/_control/primary -d '{"mode":"ok"}' -H 'content-typ
 curl -sX POST localhost:9100/_control/secondary -d '{"mode":"ok"}' -H 'content-type: application/json'
 ```
 
-Over the budget — one request whose estimate exceeds the `free` tier's 10,000
-tokens:
+Over the budget — one request whose estimate exceeds the `free` tier's *entire*
+10,000-token budget:
 
 ```bash
 curl -sX POST localhost:8080/v1/complete \
@@ -108,15 +108,17 @@ curl -sX POST localhost:8080/v1/complete \
 ```
 
 ```json
-{"error":{"type":"rate_limit_exceeded","message":"Rate limit exceeded",
-          "request_id":"req_6379dbfa...","details":{"limit":"tokens","tier":"free",
-          "limit_tokens":10000,"limit_requests":60,"window_seconds":60.0,
-          "used_tokens":0,"used_requests":0,"requested_tokens":20002,"retry_after_seconds":0.0}}}
+{"error":{"type":"invalid_request","message":"Invalid request",
+          "request_id":"req_161799ce...","details":{"reason":"request_exceeds_token_limit",
+          "tier":"free","limit_tokens":10000,"requested_tokens":20002}}}
 ```
 
-HTTP 429 (shown from a fresh database; `used_*` and `retry_after_seconds`
-reflect earlier usage in the window). `max_tokens` above 32,000 is an
-`invalid_request` (HTTP 400) instead.
+HTTP 400: no amount of waiting would admit it, so it is not a 429. (It used to
+be a 429 with `"retry_after_seconds":0.0`, which tells a well-behaved client to
+retry immediately, forever.) A request that fits the budget but not the
+*current* window gets HTTP 429 `rate_limit_exceeded` with `limit` set to
+`tokens` or `requests` and a `retry_after_seconds` saying when enough usage
+ages out. `max_tokens` above 32,000 is also an `invalid_request` (HTTP 400).
 
 ## Run the tests
 

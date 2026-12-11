@@ -46,7 +46,7 @@ from concurrency import (
 )
 from providers import HttpModelProvider
 from tenants import Tenant, TenantRegistry
-from rate_limiter import DEFAULT_LIMIT_TOKENS, DEFAULT_WINDOW_SECONDS, RateLimiter
+from rate_limiter import DEFAULT_LIMIT_TOKENS, DEFAULT_WINDOW_SECONDS, TOO_LARGE, RateLimiter
 from router import DEFAULT_TIMEOUT_MS, ModelRouter
 from tokens_estimate import estimate_tokens
 
@@ -300,6 +300,19 @@ def create_app(
             admission: AdmissionController = app.state.admission
             estimated = estimate_tokens(body.prompt, body.max_tokens)
             decision = await admission.try_consume(tenant, estimated, quota)
+            if decision.reason == TOO_LARGE:
+                # Larger than the whole budget: no amount of waiting admits it,
+                # so this is a client error, not a 429 with a retry hint.
+                raise GatewayError(
+                    INVALID_REQUEST,
+                    details={
+                        "reason": "request_exceeds_token_limit",
+                        "tier": resolved.tier,
+                        "limit_tokens": decision.limit_tokens,
+                        "requested_tokens": decision.requested_tokens,
+                    },
+                    request_id=request_id,
+                )
             if not decision.allowed:
                 raise GatewayError(
                     RATE_LIMIT_EXCEEDED,

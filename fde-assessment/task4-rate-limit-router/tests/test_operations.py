@@ -155,3 +155,19 @@ async def test_interactive_api_docs_are_not_served(ops_client, path):
     """FastAPI's schema and docs pages are switched off: unauthenticated, and no client needs them."""
     response = await ops_client.get(path)
     assert response.status_code == 404
+
+
+async def test_a_request_larger_than_the_whole_budget_is_a_400_not_a_429(ops_client, gateway_app):
+    """No amount of waiting admits it, so the client gets a non-retryable invalid_request."""
+    response = await ops_client.post(
+        "/v1/complete", json={"prompt": "x" * 100_000, "max_tokens": 32_000},
+        headers={"X-API-Key": "key-acme"},
+    )
+    assert response.status_code == 400
+    error = response.json()["error"]
+    assert error["type"] == "invalid_request"
+    assert error["details"]["reason"] == "request_exceeds_token_limit"
+    assert error["details"]["limit_tokens"] == 50_000
+    assert error["details"]["requested_tokens"] > 50_000
+    assert "retry_after_seconds" not in error["details"]
+    assert gateway_app.state.test_limiter.usage("tenant-acme") == 0

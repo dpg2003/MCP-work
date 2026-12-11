@@ -160,7 +160,12 @@ def test_the_limiter_applies_each_tenants_own_token_budget(db_path, clock):
     free = registry.resolve("key-globex").quota     # 10,000
     try:
         assert limiter.try_consume("acme", 40_000, pro).allowed
-        refused = limiter.try_consume("globex", 40_000, free)
+        # The same 40,000 is more than globex's entire budget.
+        too_large = limiter.try_consume("globex", 40_000, free)
+        assert (too_large.allowed, too_large.reason, too_large.limit_tokens) == (False, "too_large", 10_000)
+        # And an ordinary window refusal happens at globex's 10,000, not acme's 50,000.
+        assert limiter.try_consume("globex", 6_000, free).allowed
+        refused = limiter.try_consume("globex", 6_000, free)
         assert not refused.allowed
         assert refused.reason == "tokens"
         assert refused.limit_tokens == 10_000
