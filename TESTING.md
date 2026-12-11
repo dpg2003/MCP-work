@@ -66,8 +66,12 @@ This executes all 54 cases from the assessment test-case document against the
 real implementations — the MCP server as a subprocess over a real pipe, the HTTP
 services on real sockets, the timeout cases with real wall-clock latency — and
 writes the filled-in table to [`ASSESSMENT_RESULTS.md`](ASSESSMENT_RESULTS.md).
-It takes about 20 seconds and exits non-zero if any case fails or a case goes
-missing, so it is safe to run in CI.
+It takes about 20 seconds and exits non-zero if any case fails, or if the
+recorded case numbers are not exactly the document's (one each of 1.1–1.16,
+2.1–2.12, 3.1–3.12, 4.1–4.14: none missing, duplicated or extra), so it is safe
+to run in CI. Verdicts are coerced to booleans, so a case that computes a falsy
+non-bool counts as a failure rather than as neither. That bookkeeping has its
+own tests in `tools/tests/`, which `./run_tests.sh` runs.
 
 Current result: **54 / 54 passed**.
 

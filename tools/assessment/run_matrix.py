@@ -17,13 +17,15 @@ the mock and hide any API key::
     env -u ANTHROPIC_API_KEY LLM_PROVIDER=mock .venv/bin/python tools/assessment/run_matrix.py
 
 Default output: ASSESSMENT_RESULTS.md at the repository root. Exits 1 if any
-case fails, or if a task records fewer or more cases than the document lists.
+case fails, or if a task's recorded case numbers are not exactly the ones the
+document lists (one each of N.1 .. N.k: none missing, duplicated or extra).
 """
 
 from __future__ import annotations
 
 import sys
 import time
+from collections import Counter
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -43,25 +45,46 @@ TASKS = [
 ]
 
 
-def sort_key(number: str) -> tuple[int, int]:
-    """Order cases numerically, so 4.10 follows 4.9 rather than 4.1."""
-    major, _, minor = number.partition(".")
-    return int(major), int(minor)
+def sort_key(number: str) -> tuple[int, int, str]:
+    """Order cases numerically, so 4.10 follows 4.9 rather than 4.1.
 
-
-def count_problem(recorded: int, expected: int) -> str:
-    """Describe how a task's recorded case count differs from the document's.
-
-    Returns ``""`` when they match, otherwise e.g. ``"1 missing"`` or
-    ``"2 unexpected"``. A mismatch means the run is not the complete
-    assessment -- a lost ``runner.record`` call would otherwise look like a
-    clean pass -- so it is rendered in the output and fails the run.
+    A malformed number ("4.x") sorts last instead of crashing the run, so it
+    can still be reported as unexpected.
     """
-    if recorded < expected:
-        return f"{expected - recorded} missing"
-    if recorded > expected:
-        return f"{recorded - expected} unexpected"
-    return ""
+    major, _, minor = number.partition(".")
+    try:
+        return int(major), int(minor), ""
+    except ValueError:
+        return 10**9, 0, number
+
+
+def expected_numbers(task: int, count: int) -> list[str]:
+    """The case numbers the document lists for ``task``: ``"N.1"`` .. ``"N.count"``."""
+    return [f"{task}.{index}" for index in range(1, count + 1)]
+
+
+def case_problem(recorded: list[str], expected: list[str]) -> str:
+    """Describe how the recorded case numbers differ from the document's.
+
+    Returns ``""`` only for an exact match: every expected number recorded
+    exactly once and nothing else. Otherwise e.g. ``"missing 4.3; duplicated
+    4.2"``. Comparing numbers rather than counts matters: a copy-pasted
+    ``record("4.2", ...)`` that should have been ``"4.3"`` keeps the count
+    right while silently dropping a case.
+    """
+    counts = Counter(recorded)
+    wanted = set(expected)
+    missing = [number for number in expected if number not in counts]
+    duplicated = sorted((n for n, c in counts.items() if c > 1 and n in wanted), key=sort_key)
+    unexpected = sorted((n for n in counts if n not in wanted), key=sort_key)
+    parts = []
+    if missing:
+        parts.append("missing " + ", ".join(missing))
+    if duplicated:
+        parts.append("duplicated " + ", ".join(duplicated))
+    if unexpected:
+        parts.append("unexpected " + ", ".join(unexpected))
+    return "; ".join(parts)
 
 
 def main(argv: list[str]) -> int:
@@ -69,8 +92,8 @@ def main(argv: list[str]) -> int:
     destination = Path(argv[1]) if len(argv) > 1 else REPO / "ASSESSMENT_RESULTS.md"
     started = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
 
-    sections: list[tuple[str, list, int]] = []
-    for title, module, expected in TASKS:
+    sections: list[tuple[str, list, str]] = []
+    for task, (title, module, expected) in enumerate(TASKS, start=1):
         runner = Runner()
         print(f"running {title} ...", file=sys.stderr)
         try:
@@ -78,17 +101,14 @@ def main(argv: list[str]) -> int:
         finally:
             runner.stop()
         cases = sorted(runner.cases, key=lambda c: sort_key(c.number))
-        problem = count_problem(len(cases), expected)
+        problem = case_problem([c.number for c in cases], expected_numbers(task, expected))
         if problem:
-            print(f"  ERROR: {len(cases)} cases, document lists {expected} ({problem})",
+            print(f"  ERROR: recorded cases do not match the document ({problem})",
                   file=sys.stderr)
-        sections.append((title, cases, expected))
+        sections.append((title, cases, problem))
 
-    missing = sum(max(expected - len(cases), 0) for _, cases, expected in sections)
-    unexpected = sum(max(len(cases) - expected, 0) for _, cases, expected in sections)
     mismatched = [
-        f"{title.split(':')[0]} recorded {len(cases)} cases, the document lists {expected}"
-        for title, cases, expected in sections if len(cases) != expected
+        f"{title.split(':')[0]}: {problem}" for title, _, problem in sections if problem
     ]
 
     lines = [
@@ -111,7 +131,7 @@ def main(argv: list[str]) -> int:
     ]
     if mismatched:
         lines += [
-            "> **INCOMPLETE RUN -- case-count mismatch, this run did not pass:** "
+            "> **INCOMPLETE RUN -- recorded cases do not match the document, this run did not pass:** "
             + "; ".join(mismatched) + ".",
             "",
         ]
@@ -143,19 +163,14 @@ def main(argv: list[str]) -> int:
         "| Task | Total Cases | Passed | Failed |",
         "|---|---|---|---|",
     ]
-    for title, cases, expected in sections:
+    for title, cases, problem in sections:
         label = title.split(":")[0]
-        problem = count_problem(len(cases), expected)
         count = f"{len(cases)} ({problem})" if problem else str(len(cases))
         lines.append(
             f"| {label} | {count} | {sum(1 for c in cases if c.passed)} "
             f"| {sum(1 for c in cases if c.passed is False)} |"
         )
-    gaps = []
-    if missing:
-        gaps.append(f"{missing} missing")
-    if unexpected:
-        gaps.append(f"{unexpected} unexpected")
+    gaps = [f"{len(mismatched)} task(s) incomplete"] if mismatched else []
     count = f"**{sum(len(c) for _, c, _ in sections)}**"
     if gaps:
         count += f" ({', '.join(gaps)})"
@@ -165,7 +180,7 @@ def main(argv: list[str]) -> int:
     destination.write_text("\n".join(lines), encoding="utf-8")
     summary = ", ".join([f"{totals[0]} passed", f"{totals[1]} failed", *gaps])
     print(f"\nwrote {destination}  ({summary})", file=sys.stderr)
-    return 1 if totals[1] or missing or unexpected else 0
+    return 1 if totals[1] or mismatched else 0
 
 
 if __name__ == "__main__":

@@ -48,8 +48,15 @@ class Runner:
 
     def record(self, number: str, name: str, measured: str,
                passed: bool | None, note: str = "") -> None:
-        """Add one measured result."""
-        self.cases.append(Case(number, name, str(measured), passed, note))
+        """Add one measured result.
+
+        ``passed`` is coerced to a real bool (``None`` stays informational).
+        A case computing its verdict as ``a and b`` can hand over ``0``, ``""``
+        or ``[]``; uncoerced, that is neither ``True`` nor ``False`` and the
+        scorecard counted it as neither passed nor failed.
+        """
+        verdict = None if passed is None else bool(passed)
+        self.cases.append(Case(number, name, str(measured), verdict, note))
 
     def serve(self, cwd: Path, target: str, port: int, env: dict | None = None) -> None:
         """Start a uvicorn app and wait until it answers."""

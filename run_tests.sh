@@ -23,4 +23,8 @@ echo
 echo "===== editor / MCP configuration ====="
 "$venv/bin/python" "$here/tools/check_configs.py" || exit 1
 
+echo
+echo "===== tooling (matrix runner bookkeeping) ====="
+"$venv/bin/python" -m pytest -q -p no:cacheprovider "$here/tools/tests" || exit 1
+
 PYTHON="$venv/bin/python" "$here/fde-assessment/run_all_tests.sh" "$@"
