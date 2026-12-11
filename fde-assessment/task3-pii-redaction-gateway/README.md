@@ -19,6 +19,7 @@ pattern is split across chunk boundaries, and without buffering the response.
 | `tests/test_performance_properties.py` | Linear scaling and bounded buffers, without absolute timings |
 | `tests/test_anthropic_contract.py` | The real `AnthropicProvider.stream` against a stub of the SDK surface |
 | `tests/test_observability.py` | Request ids on responses and on the failure log; the prompt-size cap |
+| `tests/test_auth.py` | The optional `X-API-Key` check: 401s, ordering before validation, env configuration |
 
 See the [root README](../../README.md) for the per-function reference.
 
@@ -63,6 +64,26 @@ export ANTHROPIC_API_KEY=sk-ant-...
 export ANTHROPIC_MODEL=claude-sonnet-5   # optional
 uvicorn app:app --port 8000
 ```
+
+### Requiring an API key
+
+Unset, `/v1/generate` is open, and startup logs a warning: anyone who can reach
+an open gateway can spend the upstream provider's budget. Set
+`PII_GATEWAY_API_KEY` to require that value in an `X-API-Key` header, the same
+header the Task 4 gateway uses:
+
+```bash
+export PII_GATEWAY_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+uvicorn app:app --port 8000
+curl -sN -X POST localhost:8000/v1/generate -H "X-API-Key: $PII_GATEWAY_API_KEY" \
+     -H 'content-type: application/json' -d '{"prompt":"hi"}'
+```
+
+A missing or wrong key gets a `401` with `{"error": {"type": "unauthorized",
+...}}`, its request id and `WWW-Authenticate: X-API-Key`. The check runs before
+body validation (so an unauthenticated caller never sees the schema in a 422)
+and before the provider is called. The comparison is constant-time. `/healthz`
+stays open for probes.
 
 ## Run the tests
 
