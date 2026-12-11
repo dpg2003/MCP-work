@@ -171,3 +171,67 @@ async def test_a_request_larger_than_the_whole_budget_is_a_400_not_a_429(ops_cli
     assert error["details"]["requested_tokens"] > 50_000
     assert "retry_after_seconds" not in error["details"]
     assert gateway_app.state.test_limiter.usage("tenant-acme") == 0
+
+
+async def test_a_window_429_carries_a_retry_after_header(ops_client, gateway_app):
+    """Generic HTTP clients read Retry-After, so the body's retry_after_seconds is also sent as the header."""
+    gateway_app.state.test_limiter.try_consume("tenant-acme", 49_990)
+    response = await ops_client.post(
+        "/v1/complete", json={"prompt": "hello", "max_tokens": 100}, headers={"X-API-Key": "key-acme"}
+    )
+    assert response.status_code == 429
+    details = response.json()["error"]["details"]
+    assert details["limit"] == "tokens"
+    assert details["retry_after_seconds"] == pytest.approx(60.0)
+    assert response.headers["Retry-After"] == "60"
+    assert response.headers["X-Request-Id"] == response.json()["error"]["request_id"]
+
+
+async def test_a_concurrency_429_carries_a_retry_after_header(ops_client, gateway_app):
+    """The concurrency shed reports its short back-off in the header too."""
+    concurrency = gateway_app.state.concurrency
+    quota = gateway_app.state.registry.resolve("key-acme").quota
+    slots = [concurrency.try_acquire("tenant-acme", quota.max_concurrent) for _ in range(quota.max_concurrent)]
+    try:
+        response = await ops_client.post(
+            "/v1/complete", json={"prompt": "hello", "max_tokens": 10}, headers={"X-API-Key": "key-acme"}
+        )
+    finally:
+        for slot in slots:
+            concurrency.release(slot)
+    assert response.status_code == 429
+    assert response.json()["error"]["details"]["limit"] == "concurrency"
+    assert response.headers["Retry-After"] == "1"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "kwargs", "status"),
+    [
+        ("post", "/v1/complete", {"json": {"prompt": "x"}}, 401),
+        ("get", "/v1/quota", {}, 401),
+        ("post", "/v1/complete", {"json": {"prompt": ""}, "headers": {"X-API-Key": "key-acme"}}, 400),
+        ("post", "/v1/complete", {"json": {"prompt": "x" * 100_000, "max_tokens": 32_000},
+                                  "headers": {"X-API-Key": "key-acme"}}, 400),
+    ],
+    ids=["unauthenticated", "quota-unauthenticated", "validation", "too-large"],
+)
+async def test_every_error_response_carries_its_request_id_header(ops_client, method, path, kwargs, status):
+    """Errors carry X-Request-Id like successes do, equal to the id in the body; only 429s get Retry-After."""
+    response = await getattr(ops_client, method)(path, **kwargs)
+    assert response.status_code == status
+    assert response.headers["X-Request-Id"] == response.json()["error"]["request_id"]
+    assert "Retry-After" not in response.headers
+
+
+def test_retry_after_header_rounds_up_and_never_says_zero():
+    """Delay-seconds is an integer: round up so no client returns early, and never "0" (retry now)."""
+    from errors import RATE_LIMIT_EXCEEDED, GatewayError
+
+    def header(seconds):
+        """The Retry-After a 429 with ``seconds`` of back-off would carry."""
+        return GatewayError(RATE_LIMIT_EXCEEDED, details={"retry_after_seconds": seconds}).response_headers()
+
+    assert header(12.001)["Retry-After"] == "13"
+    assert header(0.0)["Retry-After"] == "1"
+    assert header(60)["Retry-After"] == "60"
+    assert "Retry-After" not in header(None)

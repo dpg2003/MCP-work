@@ -120,6 +120,13 @@ retry immediately, forever.) A request that fits the budget but not the
 `tokens` or `requests` and a `retry_after_seconds` saying when enough usage
 ages out. `max_tokens` above 32,000 is also an `invalid_request` (HTTP 400).
 
+Every error response also carries the request id as an `X-Request-Id` header,
+as successful responses do. Every 429 (window or concurrency) carries a
+standard `Retry-After` header, because generic HTTP clients, SDK retry helpers
+and proxies read the header rather than a gateway-specific JSON field. It is
+`retry_after_seconds` rounded *up* to whole seconds, minimum 1, so it never
+invites a retry before capacity is back.
+
 ## Run the tests
 
 ```bash

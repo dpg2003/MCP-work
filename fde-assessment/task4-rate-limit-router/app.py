@@ -165,7 +165,9 @@ def create_app(
     @app.exception_handler(GatewayError)
     async def _gateway_error(request: Request, exc: GatewayError):
         """Render a deliberate gateway error in the standard shape."""
-        return JSONResponse(exc.to_payload(), status_code=exc.http_status)
+        return JSONResponse(
+            exc.to_payload(), status_code=exc.http_status, headers=exc.response_headers()
+        )
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):
@@ -178,7 +180,9 @@ def create_app(
             INVALID_REQUEST,
             details={"fields": [".".join(str(p) for p in e["loc"][1:]) for e in exc.errors()]},
         )
-        return JSONResponse(error.to_payload(), status_code=error.http_status)
+        return JSONResponse(
+            error.to_payload(), status_code=error.http_status, headers=error.response_headers()
+        )
 
     @app.exception_handler(Exception)
     async def _unexpected(request: Request, exc: Exception):
@@ -186,7 +190,9 @@ def create_app(
         error = GatewayError(INTERNAL_ERROR)
         # The traceback goes to the log, correlated by request_id. Never to the client.
         logger.exception("request_id=%s unhandled error", error.request_id)
-        return JSONResponse(error.to_payload(), status_code=error.http_status)
+        return JSONResponse(
+            error.to_payload(), status_code=error.http_status, headers=error.response_headers()
+        )
 
     @app.get("/healthz")
     async def healthz():
@@ -243,7 +249,9 @@ def create_app(
         resolved = app.state.registry.resolve(x_api_key)
         if resolved is None:
             error = GatewayError(UNAUTHENTICATED)
-            return JSONResponse(error.to_payload(), status_code=error.http_status)
+            return JSONResponse(
+            error.to_payload(), status_code=error.http_status, headers=error.response_headers()
+        )
         used = await app.state.admission.usage(resolved.tenant_id)
         return {
             "tenant": resolved.tenant_id,
