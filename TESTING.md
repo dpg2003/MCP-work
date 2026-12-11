@@ -174,6 +174,18 @@ reproduce any failure path by hand.
 
 ---
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs the same commands on every push and pull
+request: `./setup.sh`, then `./run_tests.sh` (docs gate, config check, tooling
+tests and all four suites), then the 54-case matrix. It runs on Python 3.11
+(the dev container's version), 3.12 and 3.13, with Task 3 pinned to the mock
+provider, so it needs no secrets. A separate job runs `pip-audit` on every
+requirements file. Before the workflow was added, the full `./run_tests.sh` was
+run locally under Python 3.11 and passed.
+
+---
+
 ## Audit the dependencies
 
 Every requirement is pinned, so a known-vulnerable version stays installed
