@@ -19,14 +19,20 @@ if [ ! -x "$python" ]; then
 fi
 
 export GATEWAY_TOKEN_SECRET="${GATEWAY_TOKEN_SECRET:-demo-only-public-secret-never-use-in-production}"  # dev-only, >= 32 bytes
-db="$(mktemp -u /tmp/demo-rate-limit-XXXXXX.sqlite3)"
-tenants="$(mktemp /tmp/demo-tenants-XXXXXX.json)"
+# One private (mode 0700) directory for every scratch file, removed on exit.
+# A fixed name such as /tmp/demo-t1.err collides between concurrent runs and
+# can be pre-planted as a symlink by another local user; `mktemp -u` only
+# picks an unused name without creating it, which races the same way.
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/fde-demo-XXXXXX")" || exit 2
+db="$workdir/rate-limit.sqlite3"
+tenants="$workdir/tenants.json"
+t1_stderr="$workdir/task1.stderr"
 pids=()
 
 cleanup() {
     for pid in "${pids[@]:-}"; do kill "$pid" 2>/dev/null; done
     wait 2>/dev/null
-    rm -f "$db" "$db"-wal "$db"-shm "$tenants" /tmp/demo-t1.err
+    rm -rf "$workdir"
 }
 trap cleanup EXIT
 
@@ -62,7 +68,7 @@ cd "$assessment/task1-mcp-server"
   echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_customer_record","arguments":{"customer_id":"CUST-ZZZZZ"}}}'
   echo 'this line is not json at all'
   sleep 1
-} | "$python" server.py 2>/tmp/demo-t1.err | while read -r line; do
+} | "$python" server.py 2>"$t1_stderr" | while read -r line; do
       echo "$line" | "$python" -c "
 import json,sys
 m = json.load(sys.stdin)
@@ -73,7 +79,7 @@ else: print(f\"  id={m.get('id')}  OK     (handshake)\")
 "
     done
 echo "  every stdout line above parsed as JSON-RPC; logs went to stderr:"
-echo "    $(head -1 /tmp/demo-t1.err)"
+echo "    $(head -1 "$t1_stderr")"
 
 # --------------------------------------------------------------------------
 hr "TASK 2 - security gateway: admin_ tools blocked without reaching downstream"
