@@ -108,11 +108,13 @@ async def redacted_stream(
                 "request_id=%s unexpected upstream failure: %s", request_id, type(exc).__name__
             )
         # The held-back tail is redacted and flushed even on upstream failure;
-        # dropping it would silently truncate every stream that errors. This is
+        # dropping it would silently truncate every stream that errors. On
+        # failure the redactor also masks a half-received card number or email
+        # rather than flushing the fragment verbatim. The flush is
         # deliberately *not* in a ``finally``: when the client disconnects the
         # generator is closed with GeneratorExit, there is nobody left to send
         # to, and yielding there raises "async generator ignored GeneratorExit".
-        tail = redactor.close()
+        tail = redactor.close(truncated=failed)
         if tail:
             yield tail.encode("utf-8")
         if failed:

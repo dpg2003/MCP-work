@@ -272,6 +272,16 @@ async def test_first_chunk_is_not_lost_by_priming():
     assert response.text == f"mail {REPLACEMENT} now"
 
 
+async def test_upstream_failure_mid_card_number_does_not_leak_the_digits():
+    """The upstream dies after half a card number: the client sees a mask and the sentinel, not the digits."""
+    provider = MockProvider(chunks=["your card is 4111 1111", " 1111 1111"], fail_after=1)
+    async with build_client(provider) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 200
+    assert response.text == f"your card is {REPLACEMENT}{ERROR_SENTINEL}"
+    assert "4111" not in response.text
+
+
 async def test_client_disconnect_with_a_held_back_tail_closes_cleanly():
     """Closing the stream early (a client disconnect) must not raise, even with text held back.
 

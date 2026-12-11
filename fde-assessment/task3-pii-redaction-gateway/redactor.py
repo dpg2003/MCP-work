@@ -261,6 +261,21 @@ def _partial_prefix_start(text: str, max_hold: int = DEFAULT_MAX_HOLD) -> int:
     return match.start() if match else len(text)
 
 
+# On a *failed* stream the held-back fragment is not the end of the text, it
+# is the point where the upstream died -- possibly halfway through a card
+# number or email. Such a fragment is redacted when it carries this much
+# evidence of PII: an "@" (an email that had reached its domain) or at least
+# this many digits (more than any year, fewer than any SSN or card). Shorter
+# fragments ("2024", "dog") are flushed verbatim, as on a normal close.
+TRUNCATED_PII_MIN_DIGITS = 5
+_DIGIT = re.compile(r"\d")
+
+
+def _looks_like_truncated_pii(fragment: str) -> bool:
+    """Whether an unfinished trailing fragment should be redacted on a failed stream."""
+    return "@" in fragment or len(_DIGIT.findall(fragment)) >= TRUNCATED_PII_MIN_DIGITS
+
+
 def redact_complete(text: str) -> str:
     """Redact a complete, non-streamed string. Used as the reference oracle."""
     out: list[str] = []
@@ -319,16 +334,35 @@ class StreamRedactor:
         self.peak_buffer_chars = max(self.peak_buffer_chars, len(self._buffer))
         return self._drain(self._settled_limit())
 
-    def close(self) -> str:
+    def close(self, truncated: bool = False) -> str:
         """Flush the tail. Anything held back is redacted, then emitted.
 
-        "Redacted" means matched against the full patterns: a held fragment
-        that never completed one (``"4111 1111 1111"``, ``"123-45-67"``) is
-        emitted unchanged.
+        Args:
+            truncated: The stream ended because the upstream failed, not
+                because the text was complete.
+
+        On a normal close, "redacted" means matched against the full patterns:
+        a held fragment that never completed one (``"4111 1111 1111"``,
+        ``"123-45-67"``) is emitted unchanged, which keeps the output identical
+        to :func:`redact_complete` on the same text.
+
+        On a truncated close the trailing fragment is where the text was cut
+        off, so it is replaced with ``REPLACEMENT`` when it looks like PII in
+        progress (see :data:`TRUNCATED_PII_MIN_DIGITS`). Everything before it
+        is redacted exactly as on a normal close.
         """
         if self._closed:
             return ""
         self._closed = True
+        if truncated:
+            start = _partial_prefix_start(self._buffer, self.max_hold)
+            if _looks_like_truncated_pii(self._buffer[start:]):
+                settled = self._drain(start)
+                # _drain may stop short of `start` if a match straddles it;
+                # whatever is left is unsettled and goes with the fragment.
+                self._buffer = ""
+                self.redaction_count += 1
+                return settled + REPLACEMENT
         return self._drain(len(self._buffer))
 
     # -- internals ----------------------------------------------------------

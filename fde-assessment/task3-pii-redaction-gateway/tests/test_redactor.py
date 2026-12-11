@@ -159,6 +159,56 @@ def test_stream_ending_with_a_truncated_pattern_flushes_it_unmodified():
     assert out == "Here it is: john.doe@exam"
 
 
+def _truncated(chunks):
+    """Stream ``chunks`` and close as if the upstream had failed after the last one."""
+    redactor = StreamRedactor()
+    parts = [redactor.feed(chunk) for chunk in chunks]
+    parts.append(redactor.close(truncated=True))
+    return "".join(parts)
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (["Here it is: ", "john.doe@exam"], f"Here it is: {REPLACEMENT}"),
+        (["card ", "4111 1111 1111"], f"card {REPLACEMENT}"),
+        (["card 4111", "-1111-11"], f"card {REPLACEMENT}"),
+        (["ssn 123-45-67"], f"ssn {REPLACEMENT}"),
+        (["call 555-12"], f"call {REPLACEMENT}"),
+        ([f"mail {EMAIL} then card 4111 1111"], f"mail {REPLACEMENT} then card {REPLACEMENT}"),
+    ],
+    ids=["email-to-domain", "card-12-digits", "card-dashed", "ssn-8-digits", "five-digits",
+         "complete-match-then-fragment"],
+)
+def test_failed_stream_redacts_a_half_received_pii_fragment(chunks, expected):
+    """When the upstream dies mid-token, the fragment is masked instead of flushed verbatim."""
+    out = _truncated(chunks)
+    assert out == expected
+    assert "4111" not in out and "john" not in out and "123-45" not in out
+
+
+@pytest.mark.parametrize(
+    ("chunks", "expected"),
+    [
+        (["The year was ", "2024"], "The year was 2024"),
+        (["The quick brown ", "dog"], "The quick brown dog"),
+        (["order 12"], "order 12"),
+        (["Nothing held back. "], "Nothing held back. "),
+        ([f"Complete: {SSN}"], f"Complete: {REPLACEMENT}"),
+    ],
+    ids=["year", "word", "two-digits", "no-tail", "complete-ssn"],
+)
+def test_failed_stream_keeps_fragments_that_are_not_pii_in_progress(chunks, expected):
+    """Short digit runs and plain words at the cut-off point are flushed as on a normal close."""
+    assert _truncated(chunks) == expected
+
+
+def test_normal_close_is_unchanged_by_the_truncated_option():
+    """The default close still matches the oracle exactly, fragment and all."""
+    assert stream_through(["card ", "4111 1111 1111"]) == "card 4111 1111 1111"
+    assert stream_through(["Here it is: ", "john.doe@exam"]) == "Here it is: john.doe@exam"
+
+
 def test_stream_ending_with_no_pii_in_the_tail_loses_nothing():
     """The held-back tail is flushed on close, so an ordinary ending is never truncated."""
     out = stream_through(["The quick brown fox ", "jumps over the lazy dog."])

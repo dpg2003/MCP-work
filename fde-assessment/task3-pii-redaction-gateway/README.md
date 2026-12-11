@@ -175,6 +175,14 @@ A clean close, not a hang, carrying no provider detail. Tests plant a password
 and an internal hostname in the upstream exception and assert neither reaches
 the client.
 
+The held-back tail on a failed stream is not the end of the text; it is where
+the upstream died, possibly halfway through a card number. So on failure the
+trailing fragment is replaced with `[REDACTED]` when it looks like PII in
+progress, meaning it contains an `@` or at least 5 digits: `card 4111 1111`
+becomes `card [REDACTED]`. A short fragment such as `2024` or a plain word is
+still flushed verbatim. A *successful* stream is unaffected and stays
+byte-identical to redacting the complete text in one pass.
+
 A provider that fails *before* producing its first chunk gets a proper `502`
 with a structured error body instead. Providers are async generators, so an
 error like a missing `ANTHROPIC_API_KEY` only surfaces on the first iteration;
