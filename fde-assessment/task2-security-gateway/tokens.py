@@ -41,6 +41,11 @@ KNOWN_ROLES = frozenset({ADMIN_ROLE, VIEWER_ROLE})
 
 DEFAULT_TTL_SECONDS = 3600
 
+# A real token is ~200 characters. Anything far longer is not one of ours, and
+# refusing it before hashing keeps a hostile header from costing an HMAC over
+# kilobytes of input.
+MAX_TOKEN_LENGTH = 4096
+
 # There is deliberately no default secret: a fallback value committed to the
 # repo is public, so anyone could forge an admin token against a gateway that
 # silently used it. 32 bytes matches the HMAC-SHA256 output size.
@@ -133,6 +138,13 @@ def verify(token: str, secret: bytes | None = None, now: float | None = None) ->
     """Verify a token and return its ``Principal``, or raise ``InvalidToken``."""
     if not isinstance(token, str) or not token:
         raise InvalidToken("empty token")
+    if len(token) > MAX_TOKEN_LENGTH:
+        raise InvalidToken("token too long")
+    # Tokens are base64url and '.', so ASCII only. Checked up front because
+    # hmac.compare_digest raises TypeError on non-ASCII str, and Starlette
+    # decodes header bytes as latin-1, so any high byte arrives as one.
+    if not token.isascii():
+        raise InvalidToken("token contains non-ASCII characters")
 
     parts = token.split(".")
     if len(parts) != 2:

@@ -429,6 +429,26 @@ async def test_downstream_non_json_body_becomes_a_clean_error(client, admin_toke
     assert "<html>" not in response.text
 
 
+async def test_non_ascii_bearer_token_is_a_401_not_a_500(client, call_log):
+    """A high byte in the Authorization header is an invalid token: 401 with -32002, nothing forwarded."""
+    response = await client.post(
+        "/mcp", json=call("get_weather"), headers={"Authorization": "Bearer abc.\xe4\xe4".encode("latin-1")}
+    )
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == UNAUTHENTICATED
+    assert response.json()["error"]["data"]["reason"] == "token contains non-ASCII characters"
+    assert call_log.count == 0
+
+
+async def test_non_ascii_token_does_not_break_unauthenticated_listing(client):
+    """tools/list needs no token, so a garbage one must not turn it into an error."""
+    response = await client.post(
+        "/mcp", json=listing(), headers={"Authorization": "Bearer \xe4bc.def".encode("latin-1")}
+    )
+    assert response.status_code == 200
+    assert "tools" in response.json()["result"]
+
+
 LEAKY_ERROR = {
     "code": -32603,
     "message": "Traceback (most recent call last): DB_PASSWORD=hunter2 at db-primary.internal",

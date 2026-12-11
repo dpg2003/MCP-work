@@ -148,3 +148,20 @@ def test_cli_mints_a_verifiable_token_with_a_valid_secret():
     assert result.returncode == 0, result.stderr
     principal = tokens.verify(result.stdout.strip(), secret=secret.encode())
     assert principal.is_admin
+
+
+@pytest.mark.parametrize(
+    "token",
+    ["abc.\xe4\xe4", "\xe4bc.def", "a​.b", "abc.d\xa0ef"],
+    ids=["latin1-signature", "latin1-payload", "zero-width", "nbsp"],
+)
+def test_non_ascii_token_is_invalid_not_a_crash(token):
+    """Non-ASCII characters (as Starlette's latin-1 header decoding produces) raise InvalidToken, never TypeError."""
+    with pytest.raises(tokens.InvalidToken, match="non-ASCII"):
+        tokens.verify(token, secret=SECRET)
+
+
+def test_oversized_token_is_refused_before_hashing():
+    """A token past MAX_TOKEN_LENGTH is rejected outright."""
+    with pytest.raises(tokens.InvalidToken, match="too long"):
+        tokens.verify("a" * (tokens.MAX_TOKEN_LENGTH + 1) + ".b", secret=SECRET)
