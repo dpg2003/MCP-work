@@ -119,15 +119,14 @@ _CARD_FIRST_FOUR_GROUPS = re.compile(
 #
 # The fix is a content gate rather than a rewritten regex: an email cannot
 # match text with no "@" in it, and neither SSNs nor cards can match text with
-# no ASCII digit in it, so ``_pattern_for`` picks the narrowest variant and the
+# no digit in it, so ``_pattern_for`` picks the narrowest variant and the
 # quadratic path is simply never entered on numeric text.
 #
-# LIMITATION: the gate is exact for ASCII digits only. ``_HAS_DIGIT`` probes
-# for ``[0-9]``, but SSN and CARD use ``\d``, which also matches non-ASCII
-# digits (full-width "１２３-４５-６７８９", Arabic-Indic, ...). Text whose only
-# digits are non-ASCII therefore skips the numeric scan that PATTERN would have
-# run, and such an SSN or card is redacted only if an ASCII digit happens to
-# share the buffer. The equivalence tests use ASCII digits only.
+# "Digit" means ``\d`` everywhere -- in the patterns, in the gate's probe, in
+# the digit-stripping before the length check, and in the Luhn arithmetic -- so
+# full-width ("１２３-４５-６７８９"), Arabic-Indic and other Unicode decimal
+# digits are treated exactly like ASCII ones. (The probe used to be ``[0-9]``,
+# which let text whose only digits were non-ASCII skip the numeric scan.)
 PATTERN = re.compile(
     rf"(?P<email>{EMAIL})|(?P<ssn>{SSN})|(?P<card>{CARD})",
 )
@@ -136,20 +135,18 @@ _PATTERN_NUMERIC_ONLY = re.compile(rf"(?P<ssn>{SSN})|(?P<card>{CARD})")
 
 # Cheap content probes. ``str.find`` and a single-character scan are linear with
 # a very small constant, unlike the alternation they guard.
-_HAS_DIGIT = re.compile(r"[0-9]").search
-_NON_DIGITS = re.compile(r"[^0-9]").sub
+_HAS_DIGIT = re.compile(r"\d").search
+_NON_DIGITS = re.compile(r"\D").sub
 
 
 def _pattern_for(text: str) -> re.Pattern[str] | None:
     """Narrowest pattern that can still match ``text``, or ``None`` for no match.
 
-    An optimisation: for text whose digits are ASCII, every branch returns a
-    pattern whose result on ``text`` is identical to :data:`PATTERN`'s,
-    because the alternatives it omits cannot match text that lacks their
-    mandatory characters. Not for non-ASCII digits: the probe is ``[0-9]``
-    while the patterns use ``\\d``, so text whose only digits are non-ASCII
-    gets no numeric scan here although :data:`PATTERN` would find an SSN or
-    card in it.
+    An optimisation: every branch returns a pattern whose result on ``text``
+    is identical to :data:`PATTERN`'s, because the alternatives it omits cannot
+    match text that lacks their mandatory characters. The digit probe is
+    ``\\d``, the same class the patterns use, so this holds for non-ASCII
+    digits too.
     """
     has_at = "@" in text
     has_digit = _HAS_DIGIT(text) is not None
@@ -187,11 +184,15 @@ def _passes_luhn(digits: str) -> bool:
     This is what keeps a 16-digit order number from being redacted as a credit
     card. It cuts the false-positive rate on long digit runs by ~90% and costs
     nothing; a real card number passes by construction.
+
+    ``digits`` may hold any Unicode decimal digits (whatever ``\\d`` matched);
+    ``int()`` maps each to its value, where ``ord(c) - 48`` would only be
+    right for ASCII.
     """
     total = 0
     parity = len(digits) % 2
     for index, character in enumerate(digits):
-        value = ord(character) - 48
+        value = int(character)
         if index % 2 == parity:
             value *= 2
             if value > 9:
@@ -223,9 +224,8 @@ def find_matches(text: str) -> Iterable[re.Match[str]]:
     it (``"1234 4111 1111 1111 1111"``) is still found. ``finditer`` cannot do
     this: it resumes at the end of the regex match, before Luhn has run.
 
-    For text whose digits are ASCII, results are identical to running the same
-    scan with :data:`PATTERN`; see :func:`_pattern_for` for why narrowing is
-    safe there, and for the non-ASCII-digit case where it is not.
+    Results are identical to running the same scan with :data:`PATTERN`; see
+    :func:`_pattern_for` for why narrowing is safe.
     """
     pattern = _pattern_for(text)
     if pattern is None:

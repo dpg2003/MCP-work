@@ -231,16 +231,17 @@ test secret, and buffers longer than the hold-back window.
 The fix is a *content gate*, not a rewritten regex: an email cannot match text
 containing no `@`, and neither SSNs nor cards can match text containing no
 digit, so `_pattern_for` selects the narrowest variant that can still match.
-For ASCII digits, dropping an alternative that cannot match anywhere cannot
-change the result.
+Dropping an alternative that cannot match anywhere cannot change the result.
 
-**Limitation: non-ASCII digits.** The digit probe is ASCII `[0-9]`, but the SSN
-and card patterns use `\d`, which also matches full-width, Arabic-Indic and
-other Unicode digits. So text whose *only* digits are non-ASCII skips the
-numeric scan: `SSN １２３-４５-６７８９` matches the full pattern but is not
-redacted by `find_matches`. It is redacted only if an ASCII digit happens to be
-in the same buffer. The equivalence tests below use ASCII digits only, so they
-do not cover this case.
+**Unicode digits.** "Digit" means `\d` throughout: in the SSN and card
+patterns, in the gate's probe, in the digit-stripping before the 13–19 length
+check, and in the Luhn arithmetic (`int()`, not `ord(c) - 48`). So
+`SSN １２３-４５-６７８９` (full-width), Arabic-Indic and Devanagari numbers are
+redacted exactly like their ASCII forms, and a Luhn-failing full-width order
+number is left alone like an ASCII one. The probe used to be ASCII `[0-9]`,
+which let text whose only digits were non-ASCII skip the numeric scan. The
+equivalence suite now includes non-ASCII-digit templates in three scripts and
+2,000 random mixed-digit strings.
 
 A possessive-quantifier rewrite was considered and rejected while the card
 pattern was still `\b\d(?:[ -]?\d){12,18}\b`. In `"4111111111111111 2222"` that

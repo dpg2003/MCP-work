@@ -465,3 +465,23 @@ def test_process_memory_does_not_grow_with_stream_length():
 
     # ~3 MB of text streamed through; retained growth must stay tiny.
     assert growth < 200_000, f"retained {growth} bytes after a 3 MB stream"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["SSN １２３-４５-６７８９ on file", "card ４１１１ １１１１ １１１１ １１１１ ok",
+     "card ٤١١١١١١١١١١١١١١١ ok", "ssn १२३-४५-६७८९"],
+    ids=["fullwidth-ssn", "fullwidth-card", "arabic-indic-card", "devanagari-ssn"],
+)
+def test_pii_written_in_non_ascii_digits_is_redacted(text):
+    """An SSN or card in full-width or other Unicode digits is redacted, streamed or not."""
+    expected = redact_complete(text)
+    assert REPLACEMENT in expected
+    assert stream_through(split_every(text, 3)) == expected
+    assert stream_through(list(text)) == expected
+
+
+def test_luhn_still_filters_non_ascii_digit_runs():
+    """A 16-digit full-width run that fails Luhn is left alone, exactly like its ASCII form."""
+    text = "order １２３４５６７８１２３４５６７８ shipped"
+    assert redact_complete(text) == text

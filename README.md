@@ -353,10 +353,9 @@ culprit was the *email* pattern, not the card pattern: its local-part class
 includes digits, so on a long digit run the engine consumed the whole run at
 every start position then backtracked one character at a time hunting an `@`
 that was not there. Fixed with a content gate that selects the narrowest pattern
-that can still match. That is result-preserving for ASCII digits only: the
-probe is `[0-9]` while the patterns use `\d`, so an SSN or card written only in
-non-ASCII digits (full-width `１２３-４５-６７８９`) is not redacted. See the
-Task 3 README.
+that can still match. It is result-preserving for every digit script: the
+probe, the patterns and the Luhn check all use `\d`, so an SSN or card written
+in full-width `１２３-４５-６７８９` is redacted too. See the Task 3 README.
 
 **Task 3 — a backtracking hold-back scan.** Once the quadratic email path was
 gone, `PARTIAL.search` — which decides how much text to hold back — became the

@@ -45,7 +45,7 @@ def reference_matches(text: str) -> list[tuple[int, int, str]]:
 
 def _is_card(candidate: str) -> bool:
     """The 13-19 digit window plus the independent Luhn check below."""
-    digits = re.sub(r"[^0-9]", "", candidate)
+    digits = re.sub(r"\D", "", candidate)
     return 13 <= len(digits) <= 19 and _luhn(digits)
 
 
@@ -203,3 +203,35 @@ def test_every_card_length_boundary_agrees(length):
     for digits in ("4" * length, "4111111111111111"[:length].ljust(length, "1")):
         for text in (digits, f" {digits} ", "-".join([digits[i:i+4] for i in range(0, len(digits), 4)])):
             assert_equivalent(text)
+
+
+# Full-width, Arabic-Indic and Devanagari digits: \d matches all of them.
+UNICODE_DIGITS = "０１２３４５６７８９" + "٠١٢٣٤٥٦٧٨٩" + "०१२३४५६७८९"
+
+
+def to_script(text: str, zero: str) -> str:
+    """``text`` with its ASCII digits rewritten in the script whose zero is ``zero``."""
+    return "".join(chr(ord(zero) + int(c)) if c.isascii() and c.isdigit() else c for c in text)
+
+
+@pytest.mark.parametrize("zero", ["０", "٠", "०"], ids=["fullwidth", "arabic-indic", "devanagari"])
+@pytest.mark.parametrize(
+    "template",
+    [f"SSN {SSN} on file", f"card {VISA_SPACED} ok", f"pan {MASTERCARD}", f"amex {AMEX}.",
+     "order 1234567812345678 is not a card", f"two {SSN} and {VISA}"],
+)
+def test_non_ascii_digit_text_agrees_with_the_oracle(zero, template):
+    """Text whose only digits are non-ASCII gets the same spans as the full alternation.
+
+    The digit probe used to be ASCII ``[0-9]`` while the patterns use ``\\d``,
+    so these texts skipped the numeric scan entirely and nothing was redacted.
+    """
+    assert_equivalent(to_script(template, zero))
+
+
+def test_random_strings_with_unicode_digits_agree_with_the_oracle():
+    """2000 random strings mixing ASCII and non-ASCII digits with separators."""
+    rng = random.Random(20261211)
+    alphabet = string.digits + UNICODE_DIGITS + " -@.ab"
+    for _ in range(2000):
+        assert_equivalent("".join(rng.choice(alphabet) for _ in range(rng.randint(1, 60))))
