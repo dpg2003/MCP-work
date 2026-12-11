@@ -176,8 +176,9 @@ reproduce any failure path by hand.
 
 ## Continuous integration
 
-`.github/workflows/ci.yml` runs the same commands on every push and pull
-request: `./setup.sh`, then `./run_tests.sh` (docs gate, config check, tooling
+`.github/workflows/ci.yml` runs the same commands on every pull request and
+every push to `main` (a branch with no pull request can be run by hand from the
+Actions tab, *Run workflow*): `./setup.sh`, then `./run_tests.sh` (docs gate, config check, tooling
 tests and all four suites), then the 54-case matrix. It runs on Python 3.11
 (the dev container's version), 3.12 and 3.13, with Task 3 pinned to the mock
 provider, so it needs no secrets. A separate job runs `pip-audit` on every

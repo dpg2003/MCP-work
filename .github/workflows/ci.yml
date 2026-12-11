@@ -1,11 +1,15 @@
 # Runs exactly what a reviewer is told to run locally (TESTING.md), on every
-# push and pull request, so "54/54 and every suite green" is checked rather
-# than claimed. Nothing here needs a secret: Task 3 is pinned to its scripted
+# pull request and every push to main, so "54/54 and every suite green" is
+# checked rather than claimed. Branch pushes are covered by their pull request;
+# a plain `push:` trigger would run every job twice per PR commit (one push run,
+# one pull_request run, in different concurrency groups). Use "Run workflow"
+# (workflow_dispatch) for a branch with no PR. Nothing here needs a secret: Task 3 is pinned to its scripted
 # mock provider, and Task 2's suite sets its own test signing key.
 name: CI
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
 
