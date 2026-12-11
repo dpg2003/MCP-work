@@ -11,7 +11,7 @@ import pytest
 import tokens
 from conftest import MISSING_OR_SHORT_SECRETS, OLD_PUBLIC_DEFAULT_SECRET, PROJECT_ROOT, set_secret
 
-SECRET = b"unit-test-secret"
+SECRET = b"unit-test-secret-for-token-unit-tests"  # >= MIN_SECRET_BYTES
 
 
 def test_round_trip():
@@ -56,7 +56,7 @@ def test_wrong_secret_raises():
     """A correctly-shaped token signed with another key is rejected, which is the whole point of the signature."""
     token = tokens.issue("a@b.c", "admin", secret=SECRET)
     with pytest.raises(tokens.InvalidToken):
-        tokens.verify(token, secret=b"other")
+        tokens.verify(token, secret=b"a-different-secret-of-sufficient-length")
 
 
 def test_header_parsing_requires_bearer_scheme():
@@ -165,3 +165,14 @@ def test_oversized_token_is_refused_before_hashing():
     """A token past MAX_TOKEN_LENGTH is rejected outright."""
     with pytest.raises(tokens.InvalidToken, match="too long"):
         tokens.verify("a" * (tokens.MAX_TOKEN_LENGTH + 1) + ".b", secret=SECRET)
+
+
+@pytest.mark.parametrize("short", [b"", b"k", b"q" * 31], ids=["empty", "one-byte", "31-bytes"])
+def test_explicit_short_secret_is_refused_for_issue_and_verify(monkeypatch, short):
+    """An explicit key below the minimum is refused, even with a valid env secret set; b"" no longer means "use the env"."""
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET", "x" * 40)
+    with pytest.raises(tokens.SecretNotConfigured, match="explicit"):
+        tokens.issue("a@b.c", "admin", secret=short)
+    good = tokens.issue("a@b.c", "admin", secret=SECRET)
+    with pytest.raises(tokens.SecretNotConfigured, match="explicit"):
+        tokens.verify(good, secret=short)

@@ -102,6 +102,26 @@ def get_secret() -> bytes:
     return secret
 
 
+def _resolve_secret(secret: bytes | None) -> bytes:
+    """The key to sign or verify with: ``secret`` if given, else the environment's.
+
+    ``None`` -- and only ``None`` -- means "read GATEWAY_TOKEN_SECRET". An
+    explicit key gets the same minimum length as the environment's, so no
+    caller can sign with a short or empty key by passing it directly; the old
+    ``secret or get_secret()`` also quietly turned ``b""`` into "use the env".
+
+    Raises:
+        SecretNotConfigured: The key is shorter than ``MIN_SECRET_BYTES``.
+    """
+    if secret is None:
+        return get_secret()
+    if len(secret) < MIN_SECRET_BYTES:
+        raise SecretNotConfigured(
+            f"an explicit signing secret must be at least {MIN_SECRET_BYTES} bytes"
+        )
+    return secret
+
+
 def _b64encode(raw: bytes) -> str:
     """URL-safe base64 without ``=`` padding, so tokens stay header-safe."""
     return base64.urlsafe_b64encode(raw).rstrip(b"=").decode("ascii")
@@ -131,7 +151,7 @@ def issue(subject: str, role: str, ttl_seconds: int = DEFAULT_TTL_SECONDS,
     now = int(time.time()) if issued_at is None else issued_at
     payload = {"sub": subject, "role": role, "iat": now, "exp": now + ttl_seconds}
     segment = _b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-    return f"{segment}.{_sign(segment, secret or get_secret())}"
+    return f"{segment}.{_sign(segment, _resolve_secret(secret))}"
 
 
 def verify(token: str, secret: bytes | None = None, now: float | None = None) -> Principal:
@@ -151,7 +171,7 @@ def verify(token: str, secret: bytes | None = None, now: float | None = None) ->
         raise InvalidToken("malformed token structure")
     payload_segment, signature = parts
 
-    expected = _sign(payload_segment, secret or get_secret())
+    expected = _sign(payload_segment, _resolve_secret(secret))
     # Constant-time: a byte-by-byte compare leaks the signature one byte at a time.
     if not hmac.compare_digest(expected, signature):
         raise InvalidToken("signature mismatch")

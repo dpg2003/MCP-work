@@ -192,9 +192,10 @@ async def test_tampered_token_is_rejected(client, admin_token, call_log):
 
 async def test_token_signed_with_the_wrong_secret_is_rejected(client, call_log):
     """A structurally perfect token from another issuer is refused."""
-    forged = tokens.issue("mallory@example.com", "admin", secret=b"the-wrong-secret")
+    forged = tokens.issue("mallory@example.com", "admin", secret=b"the-wrong-secret-from-another-issuer")
     response = await post(client, call("admin_reset_key"), bearer(forged))
     assert response.status_code == 401
+    assert response.json()["error"]["data"]["reason"] == "signature mismatch"
     assert call_log.count == 0
 
 
