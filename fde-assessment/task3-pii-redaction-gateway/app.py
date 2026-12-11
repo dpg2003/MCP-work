@@ -94,26 +94,35 @@ async def redacted_stream(
     redactor = StreamRedactor(max_hold=max_hold)
     failed = False
     try:
-        async for chunk in source:
-            emitted = redactor.feed(chunk)
-            if emitted:
-                yield emitted.encode("utf-8")
-    except UpstreamStreamError as exc:
-        failed = True
-        logger.error("request_id=%s upstream stream failed: %s", request_id, exc)
-    except Exception as exc:  # noqa: BLE001 - anything at all, sanitized below
-        failed = True
-        logger.exception(
-            "request_id=%s unexpected upstream failure: %s", request_id, type(exc).__name__
-        )
-    finally:
-        # The held-back tail is redacted and flushed even on failure. Dropping
-        # it would silently truncate every stream that errors.
+        try:
+            async for chunk in source:
+                emitted = redactor.feed(chunk)
+                if emitted:
+                    yield emitted.encode("utf-8")
+        except UpstreamStreamError as exc:
+            failed = True
+            logger.error("request_id=%s upstream stream failed: %s", request_id, exc)
+        except Exception as exc:  # noqa: BLE001 - anything at all, sanitized below
+            failed = True
+            logger.exception(
+                "request_id=%s unexpected upstream failure: %s", request_id, type(exc).__name__
+            )
+        # The held-back tail is redacted and flushed even on upstream failure;
+        # dropping it would silently truncate every stream that errors. This is
+        # deliberately *not* in a ``finally``: when the client disconnects the
+        # generator is closed with GeneratorExit, there is nobody left to send
+        # to, and yielding there raises "async generator ignored GeneratorExit".
         tail = redactor.close()
         if tail:
             yield tail.encode("utf-8")
         if failed:
             yield ERROR_SENTINEL.encode("utf-8")
+    finally:
+        # Release the provider's connection now, on every exit path, rather
+        # than whenever the abandoned generator happens to be collected.
+        aclose = getattr(source, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
 async def _resume(head: list[str], rest: AsyncIterator[str]) -> AsyncIterator[str]:

@@ -272,6 +272,52 @@ async def test_first_chunk_is_not_lost_by_priming():
     assert response.text == f"mail {REPLACEMENT} now"
 
 
+async def test_client_disconnect_with_a_held_back_tail_closes_cleanly():
+    """Closing the stream early (a client disconnect) must not raise, even with text held back.
+
+    The tail flush used to sit in a ``finally``, so closing the generator while
+    the redactor held a partial card number yielded during GeneratorExit and
+    raised "async generator ignored GeneratorExit". The provider's own
+    generator must also be closed, so its connection is released.
+    """
+    from app import redacted_stream
+
+    closed = []
+
+    async def provider_stream():
+        """Two chunks with a card number split between them; records being closed."""
+        try:
+            yield "hello there, card 4111 1111"
+            yield " 1111 1111 done"
+        finally:
+            closed.append(True)
+
+    gen = redacted_stream(provider_stream())
+    first = await anext(gen)
+    assert first == b"hello there, card "  # the card digits are held back
+    await gen.aclose()  # raised RuntimeError before the fix
+    assert closed == [True]
+
+
+async def test_normal_completion_still_closes_the_provider_generator():
+    """On a clean finish the provider generator is closed too, and the full redacted text is produced."""
+    from app import redacted_stream
+
+    closed = []
+
+    async def provider_stream():
+        """A card number split across chunks; records being closed."""
+        try:
+            yield "card 4111 1111"
+            yield " 1111 1111 done"
+        finally:
+            closed.append(True)
+
+    body = b"".join([part async for part in redacted_stream(provider_stream())])
+    assert body.decode() == f"card {REPLACEMENT} done"
+    assert closed == [True]
+
+
 # --------------------------------------------------------------------------
 # Memory over HTTP
 # --------------------------------------------------------------------------
