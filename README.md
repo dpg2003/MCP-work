@@ -34,16 +34,21 @@ project makes that project's pytest exit with code 5 (no tests ran), which
 `run_tests.sh` reports as a failure: `./run_tests.sh -k redact` runs Task 3's
 matching tests and then prints `FAILED:` for the other three projects.
 
-A full run takes about two minutes (measured: ~125 s). Output:
+A full run takes about a minute and a half (measured: ~91 s). Output:
 
 ```
 ===== documentation coverage =====
-source           236/ 236 (100.0%)  [enforced]
-test support     143/ 143 (100.0%)  [enforced]
-test functions   380/ 380 (100.0%)  [enforced]
+source           256/ 256 (100.0%)  [enforced]
+test support     162/ 162 (100.0%)  [enforced]
+test functions   452/ 452 (100.0%)  [enforced]
 
 documentation check passed
-source            51/  51 (100.0%)  [enforced]
+source            52/  52 (100.0%)  [enforced]
+test support       3/   3 (100.0%)  [enforced]
+test functions    10/  10 (100.0%)  [enforced]
+
+documentation check passed
+source            12/  12 (100.0%)  [enforced]
 test support       0/   0 (100.0%)  [enforced]
 test functions     0/   0 (100.0%)  [enforced]
 
@@ -52,36 +57,45 @@ documentation check passed
 ===== editor / MCP configuration =====
 configuration check passed (7 configs, all paths resolve)
 
+===== tooling (matrix runner bookkeeping) =====
+.................                                                        [100%]
+17 passed in 0.11s
+
 ===== task1-mcp-server =====
-......................................................                   [100%]
-54 passed in 53.18s
+..............................................................           [100%]
+62 passed in 47.20s
 
 ===== task2-security-gateway =====
-........................................................................ [ 68%]
-.................................                                        [100%]
-105 passed in 0.64s
+........................................................................ [ 42%]
+........................................................................ [ 84%]
+...........................                                              [100%]
+171 passed in 0.73s
 
 ===== task3-pii-redaction-gateway =====
-........................................................................ [ 22%]
-........................................................................ [ 45%]
-........................................................................ [ 67%]
-........................................................................ [ 90%]
-...............................                                          [100%]
-319 passed in 5.97s
+........................................................................ [ 15%]
+........................................................................ [ 31%]
+........................................................................ [ 47%]
+........................................................................ [ 63%]
+........................................................................ [ 79%]
+........................................................................ [ 95%]
+...................                                                      [100%]
+451 passed in 5.20s
 
 ===== task4-rate-limit-router =====
-........................................................................ [ 34%]
-........................................................................ [ 68%]
-.................................................................        [100%]
-209 passed in 63.25s (0:01:03)
+........................................................................ [ 31%]
+........................................................................ [ 63%]
+........................................................................ [ 95%]
+...........                                                              [100%]
+227 passed in 35.10s
 
 ===== summary =====
 all suites passed
 ```
 
-The first documentation block covers `fde-assessment/`, the second `tools/`.
+The three documentation blocks cover `fde-assessment/`, `tools/` and `bench/`,
+in that order. The tooling block tests the matrix runner's own bookkeeping.
 
-**687 tests** (54 + 105 + 319 + 209). The tests need no network access and no
+**911 service tests** (62 + 171 + 451 + 227), plus 17 tooling tests. The tests need no network access and no
 API key; only `./setup.sh` downloads anything.
 
 Separately, [`ASSESSMENT_RESULTS.md`](ASSESSMENT_RESULTS.md) is the assessment
@@ -110,10 +124,10 @@ README also shows a standalone setup from its own `requirements.txt`.
 
 | Project | Run command (from the project folder, venv active) | Tests |
 | --- | --- | --- |
-| `task1-mcp-server` | `python server.py` | 54 |
-| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `GATEWAY_TOKEN_SECRET=<at least 32 bytes> uvicorn gateway:app --port 9000` (no default secret; see [its README](fde-assessment/task2-security-gateway/README.md#run-it)) | 105 |
-| `task3-pii-redaction-gateway` | `uvicorn app:app --port 8000` | 319 |
-| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 209 |
+| `task1-mcp-server` | `python server.py` | 62 |
+| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `GATEWAY_TOKEN_SECRET=<at least 32 bytes> uvicorn gateway:app --port 9000` (no default secret; see [its README](fde-assessment/task2-security-gateway/README.md#run-it)) | 171 |
+| `task3-pii-redaction-gateway` | `uvicorn app:app --port 8000` | 451 |
+| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 227 |
 
 ---
 
@@ -402,9 +416,10 @@ holds on any machine:
 - batching actually occurs, and never changes an admission decision.
 
 Three optimisations touch correctness-critical code, so each is checked against
-the unoptimised path with a randomised oracle: **19,000** randomised inputs for
+the unoptimised path with a randomised oracle: **21,000** randomised inputs for
 the redaction patterns (with an independent Luhn implementation, so oracle and
-subject share no code; ASCII digits only, see the Task 3 limitation above),
+subject share no code; 2,000 of them mix in non-ASCII digits such as Arabic-Indic
+and fullwidth),
 **25,000+** for the possessive hold-back scan, and **500** randomised batches for
 admission. With the redaction content gate reverted, 7 of the 11 tests in
 `test_performance_properties.py` failed in a measured run, including 8x the

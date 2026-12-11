@@ -92,7 +92,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-319 tests, no network and no API key required.
+451 tests, no network and no API key required.
 
 ## How the sliding buffer works
 
@@ -282,10 +282,11 @@ example no longer applies to it. The content gate is what shipped either way.
 
 **This is an optimisation applied to a security control, so it is held to a
 higher bar than "the other tests still pass."** `tests/test_pattern_equivalence.py`
-compares the narrowed path against the unoptimised full alternation over 19,000
+compares the narrowed path against the unoptimised full alternation over 21,000
 randomised inputs — random strings, compositions of real PII and near-misses,
-digit runs around the card window, adversarial `@` placements in digit runs, and
-cards glued to random digit groups — plus every card-length boundary, using
+digit runs around the card window, adversarial `@` placements in digit runs,
+cards glued to random digit groups, and strings mixing in non-ASCII digits —
+plus every card-length boundary and the non-ASCII-digit templates, using
 an independent Luhn implementation in the oracle so the two share no code path.
 
 `tests/test_performance_properties.py` guards the algorithmic behaviour without
