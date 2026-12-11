@@ -16,6 +16,7 @@ downstream server is never contacted.
 | `tests/test_gateway.py` | Policy, auth failures, malformed payloads, batches, downstream failures |
 | `tests/test_hardening.py` | Body-size and batch-size caps |
 | `tests/test_tokens.py` | The token scheme itself |
+| `tests/test_correlation.py` | Request ids: generated or honoured, forwarded downstream, on every log line |
 
 See the [root README](../../README.md) for the per-function reference.
 
@@ -213,6 +214,13 @@ error — which is what an MCP client is actually equipped to parse.
 - **Bounded downstream pool** (`GATEWAY_MAX_CONNECTIONS` / `GATEWAY_MAX_KEEPALIVE`,
   default 100/20), so a burst surfaces as queuing rather than exhausting file
   descriptors.
+- **Request ids.** Every response carries `X-Request-Id`, including 400s, 401s
+  and 413s that return before any forwarding. A caller-supplied id is kept if
+  it is 1–128 characters of `[A-Za-z0-9._:-]`, and otherwise replaced with a
+  generated `req_…` id. The same id is forwarded to the downstream server and
+  stamped on every gateway log line (`request_id=…`), so one id joins a
+  client's error, the gateway's denial or upstream-failure log, and the
+  downstream's own log. Covered by `tests/test_correlation.py`.
 
 `tests/test_hardening.py` covers each cap at, just under, and just over the
 limit, and asserts the downstream call count stays at zero for every rejection.

@@ -40,7 +40,10 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import unicodedata
+import uuid
+from contextvars import ContextVar
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -70,6 +73,33 @@ logger = logging.getLogger("fde.gateway")
 # privileged tool that does not carry the prefix at all ("reset_key") is still
 # out of the gateway's reach -- naming is the downstream's contract.
 ADMIN_TOOL_PREFIX = "admin_"
+
+# Correlation ids. A caller may supply X-Request-Id to join an existing trace;
+# otherwise one is minted. It is echoed on every response, forwarded to the
+# downstream server, and stamped on every log line for the request, so one id
+# ties a client's error to the gateway log and to the downstream's. A supplied
+# id is kept only if it is short and cannot forge a log line or a header.
+REQUEST_ID_HEADER = "X-Request-Id"
+_REQUEST_ID_PATTERN = re.compile(r"[A-Za-z0-9._:\-]{1,128}")
+_CURRENT_REQUEST_ID: ContextVar[str] = ContextVar("request_id", default="-")
+
+
+def new_request_id() -> str:
+    """Mint a correlation id for one request."""
+    return f"req_{uuid.uuid4().hex[:16]}"
+
+
+def resolve_request_id(supplied: str | None) -> str:
+    """The caller's id if it is 1-128 chars of ``[A-Za-z0-9._:-]``, else a fresh one."""
+    if supplied is not None and _REQUEST_ID_PATTERN.fullmatch(supplied):
+        return supplied
+    return new_request_id()
+
+
+def current_request_id() -> str:
+    """The id of the request being handled, or ``"-"`` outside one."""
+    return _CURRENT_REQUEST_ID.get()
+
 
 REQUIRE_AUTH_FOR_LIST = False
 UNAUTHENTICATED_METHODS = frozenset({"tools/list"})
@@ -273,7 +303,8 @@ def authorize(message: dict[str, Any], principal: Principal | None,
         # %r, not %s: the tool name is attacker-controlled, and a raw "\n"
         # in it would let a caller forge extra lines in the security log.
         logger.warning(
-            "blocked privileged tool call name=%r subject=%r role=%r",
+            "request_id=%s blocked privileged tool call name=%r subject=%r role=%r",
+            current_request_id(),
             name,
             getattr(principal, "subject", None),
             getattr(principal, "role", None),
@@ -347,6 +378,22 @@ def create_app(
     app.state.max_body_bytes = max_body_bytes
     app.state.max_batch_size = max_batch_size
 
+    @app.middleware("http")
+    async def correlate(request: Request, call_next):
+        """Bind a request id for the duration of the request and echo it on the response.
+
+        Every response gets it, including 401s, 413s and parse errors that
+        return before any handler logic runs.
+        """
+        request_id = resolve_request_id(request.headers.get(REQUEST_ID_HEADER))
+        token = _CURRENT_REQUEST_ID.set(request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            _CURRENT_REQUEST_ID.reset(token)
+        response.headers[REQUEST_ID_HEADER] = request_id
+        return response
+
     @app.get("/healthz")
     async def healthz():
         """Liveness probe. Does not touch the downstream server."""
@@ -363,7 +410,7 @@ def create_app(
         try:
             raw = await read_capped_body(request, app.state.max_body_bytes)
         except BodyTooLarge as exc:
-            logger.warning("rejected oversized body: %s", exc)
+            logger.warning("request_id=%s rejected oversized body: %s", current_request_id(), exc)
             return JSONResponse(
                 error_response(
                     None, PAYLOAD_TOO_LARGE, "Invalid Request: payload too large",
@@ -397,7 +444,9 @@ def create_app(
         if is_batch and len(messages) > app.state.max_batch_size:
             # Authorization is per message, so an unbounded batch is unbounded
             # work for one request. Refuse rather than degrade.
-            logger.warning("rejected oversized batch of %d", len(messages))
+            logger.warning(
+                "request_id=%s rejected oversized batch of %d", current_request_id(), len(messages)
+            )
             return JSONResponse(
                 error_response(
                     None, PAYLOAD_TOO_LARGE, "Invalid Request: batch too large",
@@ -442,7 +491,9 @@ def create_app(
             upstream = await _forward(app, forward if is_batch else forward[0])
         except _UpstreamFailure as failure:
             # One sanitized error. The upstream's own body never reaches the client.
-            logger.error("downstream failure: %s", failure.internal_detail)
+            logger.error(
+                "request_id=%s downstream failure: %s", current_request_id(), failure.internal_detail
+            )
             errors = [
                 error_response(message.get("id"), UPSTREAM_ERROR, "Upstream server error",
                                {"reason": failure.public_reason})
@@ -479,7 +530,10 @@ async def _forward(app: FastAPI, payload: Any) -> Any:
     client: httpx.AsyncClient = app.state.client
     try:
         response = await client.post(
-            app.state.downstream_url, json=payload, timeout=app.state.timeout_seconds
+            app.state.downstream_url,
+            json=payload,
+            timeout=app.state.timeout_seconds,
+            headers={REQUEST_ID_HEADER: current_request_id()},
         )
     except httpx.TimeoutException as exc:
         raise _UpstreamFailure("timeout", f"{type(exc).__name__}: {exc}") from exc
@@ -534,7 +588,10 @@ def _sanitize_message(message: Any) -> Any:
     code = error.get("code")
     if not isinstance(code, int) or isinstance(code, bool):
         code = -32603
-    logger.warning("sanitized downstream error id=%r original=%r", message.get("id"), error)
+    logger.warning(
+        "request_id=%s sanitized downstream error id=%r original=%r",
+        current_request_id(), message.get("id"), error,
+    )
     return {**message, "error": {"code": code, "message": _canonical_message(code)}}
 
 

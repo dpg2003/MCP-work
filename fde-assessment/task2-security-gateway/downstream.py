@@ -65,6 +65,8 @@ class CallLog:
         """Start with an empty log."""
         self.requests: list[dict[str, Any]] = []
         self.tool_calls: list[str] = []
+        # X-Request-Id of each request, in the same order as ``requests``.
+        self.request_ids: list[str | None] = []
 
     @property
     def count(self) -> int:
@@ -78,6 +80,7 @@ class CallLog:
         """Clear the log between tests."""
         self.requests.clear()
         self.tool_calls.clear()
+        self.request_ids.clear()
 
 
 CALL_LOG = CallLog()
@@ -154,6 +157,7 @@ def create_app() -> FastAPI:
         """Serve MCP over HTTP, honouring any injected failure mode."""
         payload = await request.json()
         CALL_LOG.requests.append(payload)
+        CALL_LOG.request_ids.append(request.headers.get("x-request-id"))
 
         if FAILURE["delay_seconds"]:
             await asyncio.sleep(FAILURE["delay_seconds"])
