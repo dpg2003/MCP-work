@@ -7,6 +7,7 @@ sys.path.insert(0, str(PROJECT))
 from rate_limiter import RateLimiter
 
 def sync_throughput(n=3000):
+    """Time ``n`` synchronous ``try_consume`` calls across 10 tenants and print ops/s."""
     tmp = tempfile.TemporaryDirectory()   # removed with its -wal/-shm files
     db = os.path.join(tmp.name, "bench.sqlite3")
     lim = RateLimiter(db, limit_tokens=10**12)
@@ -25,6 +26,7 @@ async def loop_blocking(n=600):
     lim = RateLimiter(db, limit_tokens=10**12)
     ticks, stop = [], False
     async def heartbeat():
+        """Record the real interval of each nominal 5 ms sleep until ``stop``."""
         last = time.perf_counter()
         while not stop:
             await asyncio.sleep(0.005)

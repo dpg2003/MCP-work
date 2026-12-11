@@ -34,7 +34,7 @@ finishes, everything below works.
 | Tests: Task 3 - PII redaction | 319 tests |
 | Tests: Task 4 - rate limit router | 209 tests (~65 s) |
 | Benchmarks: run all | Prints throughput and latency numbers (~6 s). Exits 1 only if a benchmark fails to run |
-| Docs: coverage check | Enforces 100% docstring coverage on source, test support and test functions in `fde-assessment/` |
+| Docs: coverage check | Enforces 100% docstring coverage on source, test support and test functions in `fde-assessment/`, `tools/` and `bench/` |
 | **Assessment: run the 54-case matrix** | Runs every case from the assessment test-case document and writes `ASSESSMENT_RESULTS.md` |
 
 *Tests: ALL (doc check + 4 suites)* is the default test task, so

@@ -9,7 +9,8 @@ from redactor import StreamRedactor
 PROSE = "The quick brown fox jumps over the lazy dog and keeps running onward. "
 PII = "Contact john.doe@example.com or 123-45-6789 or 4111 1111 1111 1111. "
 
-def run(label, chunk, n, chunk_size=None):
+def run(label, chunk, n):
+    """Feed ``chunk`` to one redactor ``n`` times and print throughput and peak buffer."""
     text = chunk
     r = StreamRedactor()
     total = 0
@@ -22,6 +23,7 @@ def run(label, chunk, n, chunk_size=None):
     print(f"{label:34} {chars/1e6:6.2f} MB  {dt:6.3f}s  {chars/dt/1e6:7.2f} MB/s  peak_buf={r.peak_buffer_chars}")
 
 def run_charwise(label, text, repeats):
+    """Stream ``text`` one character per ``feed`` call, ``repeats`` times: the worst case."""
     r = StreamRedactor()
     t0 = time.perf_counter()
     for _ in range(repeats):

@@ -4,11 +4,9 @@ import asyncio, os, sys, pathlib, tempfile, time, statistics
 # benchmark runs correctly from anywhere.
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "fde-assessment" / "task4-rate-limit-router"
 sys.path.insert(0, str(ROOT))
-# Importing app.py builds its module-level `app`, whose limiter opens
-# RATE_LIMIT_DB (default: rate_limit.sqlite3 in the working directory). The
-# benchmark never uses that app, so keep its database in memory and leave no
-# file behind.
-os.environ["RATE_LIMIT_DB"] = ":memory:"
+# Importing app.py no longer builds its module-level `app` (it is created on
+# first access), so this import opens no database; the benchmark builds its
+# own app below on a private temporary database.
 import httpx
 from app import create_app
 from providers import StubProvider
@@ -33,6 +31,12 @@ def bench_registry() -> TenantRegistry:
     })
 
 async def main(concurrency=64, total=2000):
+    """Drive ``total`` requests through the full gateway, ``concurrency`` at a time.
+
+    Prints throughput, latency percentiles, and how late a 5 ms event-loop
+    heartbeat ticked while the load ran; a late heartbeat means something
+    blocked the loop. Every request must succeed, or the run aborts.
+    """
     # A private directory, so the database and its -wal/-shm files are removed
     # afterwards (and at interpreter exit even if a request fails).
     tmp = tempfile.TemporaryDirectory()
@@ -45,6 +49,7 @@ async def main(concurrency=64, total=2000):
     lat, ticks = [], []
     stop = False
     async def heartbeat():
+        """Record the real interval of each nominal 5 ms sleep until ``stop``."""
         last = time.perf_counter()
         while not stop:
             await asyncio.sleep(0.005)
@@ -56,6 +61,7 @@ async def main(concurrency=64, total=2000):
         hb = asyncio.create_task(heartbeat())
         sem = asyncio.Semaphore(concurrency)
         async def one():
+            """Send one request under the concurrency cap and record its latency."""
             async with sem:
                 t0 = time.perf_counter()
                 r = await c.post("/v1/complete", json={"prompt":"hello world","max_tokens":32},

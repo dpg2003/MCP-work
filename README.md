@@ -495,7 +495,8 @@ and tooling code carries four more: one in a Task 1 test, one in the root
 
 ## Documentation standard
 
-`tools/check_docs.py` enforces it, and `./run_tests.sh` runs it:
+`tools/check_docs.py` enforces it on `fde-assessment/`, `tools/` and `bench/`, and
+`./run_tests.sh` runs it:
 
 - **Source code: 100%.** Every module, class, function, method and property.
 - **Test support: 100%.** Fixtures and helpers describe plumbing, so their names
