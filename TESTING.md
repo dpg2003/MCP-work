@@ -174,6 +174,25 @@ reproduce any failure path by hand.
 
 ---
 
+## Audit the dependencies
+
+Every requirement is pinned, so a known-vulnerable version stays installed
+until someone bumps it. `pip-audit` checks the pins against the PyPA and OSV
+advisory databases. Run it from a separate virtualenv so the audit tool's own
+dependencies are not mixed into the project's:
+
+```bash
+python3 -m venv /tmp/audit && /tmp/audit/bin/pip install -q pip-audit
+for r in fde-assessment/*/requirements.txt; do /tmp/audit/bin/pip-audit -r "$r"; done
+```
+
+Last run: no known vulnerabilities in any of the four requirement files, after
+`mcp` was moved from 2.1.1 to 2.2.0 (2.1.1 had five advisories, in the HTTP/SSE
+transports, OAuth and bearer-auth helpers and client-side schema validation;
+Task 1's stdio-only server does not use those code paths).
+
+---
+
 ## If something does not work
 
 | Symptom | Cause |
