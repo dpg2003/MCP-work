@@ -175,12 +175,15 @@ error — which is what an MCP client is actually equipped to parse.
   The full detail goes to the gateway's own logs. Tests assert that a planted
   stack trace, password, and internal hostname all fail to appear in the
   client-facing response.
-- **Successful responses are relayed verbatim — including JSON-RPC errors.**
-  Any downstream response below HTTP 400 with a JSON body is passed through
-  as-is. A JSON-RPC `error` object returned with HTTP 200 therefore reaches the
-  client unchanged, `message` and `data` included (that is how the `-32601
-  Unknown tool: …` above gets through). Sanitising those is the downstream
-  server's job; the gateway does not rewrite them.
+- **JSON-RPC errors returned with HTTP 200 are sanitized too.** MCP servers
+  usually report a failure as HTTP 200 with an `error` object, often with the
+  exception text, or a whole traceback, in `message` and `data`. The gateway
+  keeps each error's `code` and `id`, replaces `message` with the standard text
+  for that code (`-32601` → `Method not found`, `-32603` → `Internal error`,
+  `-32000`…`-32099` → `Server error`, anything else → `Upstream error`), drops
+  `data`, and logs the original. This applies to single responses and to every
+  element of a batch. A `result` is application data and passes through
+  untouched, so a tool must still keep secrets out of its own output.
 
 ## Production hardening
 

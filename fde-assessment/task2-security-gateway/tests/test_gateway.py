@@ -429,6 +429,62 @@ async def test_downstream_non_json_body_becomes_a_clean_error(client, admin_toke
     assert "<html>" not in response.text
 
 
+LEAKY_ERROR = {
+    "code": -32603,
+    "message": "Traceback (most recent call last): DB_PASSWORD=hunter2 at db-primary.internal",
+    "data": {"stack": "File /srv/app/handlers.py, line 42", "host": "db-primary.internal"},
+}
+
+
+async def test_http_200_jsonrpc_error_is_sanitized(broken_upstream_client_factory, admin_token):
+    """A downstream error object sent with HTTP 200 keeps its code but loses its message and data."""
+    import json
+
+    body = json.dumps({"jsonrpc": "2.0", "id": 1, "error": LEAKY_ERROR})
+    gateway_client = broken_upstream_client_factory(status_code=200, body=body)
+    async with gateway_client:
+        response = await post(gateway_client, call("get_weather"), bearer(admin_token))
+    assert response.status_code == 200
+    assert response.json() == {
+        "jsonrpc": "2.0", "id": 1, "error": {"code": -32603, "message": "Internal error"},
+    }
+    for leaked in ("hunter2", "db-primary", "Traceback", "handlers.py"):
+        assert leaked not in response.text
+
+
+async def test_batch_jsonrpc_errors_are_sanitized_and_results_untouched(
+    broken_upstream_client_factory, admin_token
+):
+    """In a batch, each error object is sanitized and successful results pass through intact."""
+    import json
+
+    body = json.dumps([
+        {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": "ok"}]}},
+        {"jsonrpc": "2.0", "id": 2, "error": LEAKY_ERROR},
+        {"jsonrpc": "2.0", "id": 3, "error": {"code": -32050, "message": "pool exhausted on 10.0.0.7"}},
+        {"jsonrpc": "2.0", "id": 4, "error": {"code": 7, "message": "custom app failure, user=x"}},
+        {"jsonrpc": "2.0", "id": 5, "error": {"code": "weird", "message": "not an int"}},
+    ])
+    gateway_client = broken_upstream_client_factory(status_code=200, body=body)
+    async with gateway_client:
+        response = await post(
+            gateway_client, [call("get_weather", request_id=i) for i in range(1, 6)], bearer(admin_token)
+        )
+    by_id = {item["id"]: item for item in response.json()}
+    assert by_id[1]["result"]["content"][0]["text"] == "ok"
+    assert by_id[2]["error"] == {"code": -32603, "message": "Internal error"}
+    assert by_id[3]["error"] == {"code": -32050, "message": "Server error"}
+    assert by_id[4]["error"] == {"code": 7, "message": "Upstream error"}
+    assert by_id[5]["error"] == {"code": -32603, "message": "Internal error"}
+    assert "10.0.0.7" not in response.text and "user=x" not in response.text
+
+
+async def test_downstream_method_not_found_keeps_its_code(client, viewer_token):
+    """The real mock's -32601 still reaches the client as -32601, with the canonical text."""
+    response = await post(client, call("no_such_tool"), bearer(viewer_token))
+    assert response.json()["error"] == {"code": -32601, "message": "Method not found"}
+
+
 async def test_downstream_timeout_does_not_hang_the_client(
     broken_upstream_client_factory, admin_token
 ):

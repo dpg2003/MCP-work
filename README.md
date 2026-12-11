@@ -558,7 +558,7 @@ Each is documented in the relevant task README:
   multi-byte character; Task 1 validates `reason` by character count.
 - **No internal detail reaches a client.** Tasks 2, 3 and 4 each plant a stack
   trace, an internal hostname and a credential fragment in an upstream failure,
-  and assert none of it appears in the response. One exception, by design: Task
-  2 relays a downstream response below HTTP 400 verbatim, so a JSON-RPC `error`
-  object the downstream returns with HTTP 200 reaches the client unchanged,
-  `message` and `data` included.
+  and assert none of it appears in the response. Task 2 also rewrites a
+  JSON-RPC `error` object the downstream returns with HTTP 200: the code is
+  kept, `message` becomes the standard text for that code, and `data` is
+  dropped.

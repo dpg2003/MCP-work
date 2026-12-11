@@ -429,9 +429,56 @@ async def _forward(app: FastAPI, payload: Any) -> Any:
             "bad_status", f"downstream returned {response.status_code}: {response.text[:500]!r}"
         )
     try:
-        return response.json()
+        body = response.json()
     except ValueError as exc:
         raise _UpstreamFailure("invalid_response", f"undecodable body: {response.text[:200]!r}") from exc
+    return sanitize_upstream_body(body)
+
+
+# Canonical messages for the JSON-RPC 2.0 pre-defined error codes. A
+# downstream that answers HTTP 200 with an ``error`` object still gets its
+# ``message`` replaced by one of these, because MCP servers routinely put the
+# exception text -- or a whole traceback -- into ``message`` and ``data``.
+_CANONICAL_ERROR_MESSAGES = {
+    -32700: "Parse error",
+    -32600: "Invalid Request",
+    -32601: "Method not found",
+    -32602: "Invalid params",
+    -32603: "Internal error",
+}
+
+
+def _canonical_message(code: Any) -> str:
+    """The fixed client-facing message for a JSON-RPC error ``code``."""
+    if code in _CANONICAL_ERROR_MESSAGES:
+        return _CANONICAL_ERROR_MESSAGES[code]
+    if isinstance(code, int) and -32099 <= code <= -32000:
+        return "Server error"
+    return "Upstream error"
+
+
+def _sanitize_message(message: Any) -> Any:
+    """Return ``message`` with any ``error`` object reduced to code + canonical text.
+
+    ``code`` and ``id`` are kept so clients can still branch on the error;
+    ``message`` is replaced and ``data`` dropped. The original goes to the log.
+    A ``result`` is application data and passes through untouched.
+    """
+    if not isinstance(message, dict) or not isinstance(message.get("error"), dict):
+        return message
+    error = message["error"]
+    code = error.get("code")
+    if not isinstance(code, int) or isinstance(code, bool):
+        code = -32603
+    logger.warning("sanitized downstream error id=%r original=%r", message.get("id"), error)
+    return {**message, "error": {"code": code, "message": _canonical_message(code)}}
+
+
+def sanitize_upstream_body(body: Any) -> Any:
+    """Sanitize every JSON-RPC error object in a single or batch response."""
+    if isinstance(body, list):
+        return [_sanitize_message(item) for item in body]
+    return _sanitize_message(body)
 
 
 app = create_app()
