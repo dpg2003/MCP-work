@@ -92,3 +92,27 @@ def test_main_passes_a_complete_clean_run(tmp_path, monkeypatch):
     destination = tmp_path / "out.md"
     assert run_matrix.main(["run_matrix.py", str(destination)]) == 0
     assert "INCOMPLETE RUN" not in destination.read_text()
+
+
+def test_spawned_processes_use_the_interpreter_running_the_matrix(tmp_path):
+    """Services are started with the running interpreter, not a hard-coded ./.venv path.
+
+    A hard-coded ``.venv/bin/python`` crashed the run when the matrix was
+    launched from another virtualenv (``VENV=...``) without a ./.venv, and
+    tested a different interpreter when both existed. Checked through an
+    interpreter reached by a different path (a symlink in tmp_path), because
+    under ./.venv itself the old constant and sys.executable are equal.
+    """
+    import subprocess
+
+    other_python = tmp_path / "python"
+    other_python.symlink_to(sys.executable)
+    harness_dir = Path(__file__).resolve().parent.parent / "assessment"
+    result = subprocess.run(
+        [str(other_python), "-c",
+         f"import sys; sys.path.insert(0, {str(harness_dir)!r}); import _harness; "
+         "print(_harness.PYTHON == sys.executable, _harness.PYTHON)"],
+        capture_output=True, text=True, timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split()[0] == "True", result.stdout

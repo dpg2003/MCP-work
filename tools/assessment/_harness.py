@@ -18,7 +18,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 ASSESSMENT = REPO / "fde-assessment"
-PYTHON = str(REPO / ".venv" / "bin" / "python")
+# The interpreter running the matrix, which must already have the project's
+# dependencies (it imports httpx itself). Every service and helper process it
+# spawns uses the same one, so a run from a virtualenv other than ./.venv --
+# VENV=... is honoured by setup.sh, run_tests.sh and demo.sh -- tests the
+# services under that interpreter instead of failing, or silently testing a
+# different one, because ./.venv happens to be missing or stale.
+PYTHON = sys.executable
 
 
 @dataclass
