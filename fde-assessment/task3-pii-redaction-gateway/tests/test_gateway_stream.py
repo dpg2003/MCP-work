@@ -219,6 +219,59 @@ async def test_provider_unavailable_before_any_bytes_gives_a_502():
     assert "ANTHROPIC_API_KEY" not in response.text
 
 
+async def test_async_generator_provider_failing_before_its_first_chunk_gives_a_502():
+    """The real providers are async generators: their errors surface on first iteration, not on the call.
+
+    This is the shape that matters in production. Before the gateway awaited
+    the first chunk, this path returned 200 with only the error sentinel.
+    """
+    async with build_client(MockProvider(chunks=["never sent"], fail_after=0,
+                                         failure=UpstreamStreamError("conn refused db-1.internal"))) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 502
+    assert response.json()["error"]["type"] == "upstream_unavailable"
+    assert "db-1.internal" not in response.text
+    assert ERROR_SENTINEL not in response.text
+
+
+async def test_real_anthropic_provider_without_an_api_key_gives_a_502(monkeypatch):
+    """The production provider with no key configured: a clean 502, and the key name does not leak."""
+    from providers import AnthropicProvider
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    async with build_client(AnthropicProvider()) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 502
+    assert response.json()["error"]["type"] == "upstream_unavailable"
+    assert "ANTHROPIC_API_KEY" not in response.text
+
+
+async def test_unexpected_exception_before_the_first_chunk_gives_a_sanitized_502():
+    """A non-provider exception type before any output is still a 502 with nothing internal in it."""
+    async with build_client(MockProvider(chunks=["x"], fail_after=0,
+                                         failure=RuntimeError("password=hunter2"))) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 502
+    for secret in ("hunter2", "RuntimeError", "Traceback"):
+        assert secret not in response.text
+
+
+async def test_empty_upstream_stream_is_a_200_with_an_empty_body():
+    """No chunks at all is a successful, empty response, not an error."""
+    async with build_client(MockProvider(chunks=[])) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 200
+    assert response.text == ""
+
+
+async def test_first_chunk_is_not_lost_by_priming():
+    """The chunk awaited before the response starts is still delivered, in order, and still redacted."""
+    async with build_client(MockProvider(chunks=["mail john.do", "e@example.com now"])) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 200
+    assert response.text == f"mail {REPLACEMENT} now"
+
+
 # --------------------------------------------------------------------------
 # Memory over HTTP
 # --------------------------------------------------------------------------

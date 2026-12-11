@@ -116,6 +116,23 @@ async def redacted_stream(
             yield ERROR_SENTINEL.encode("utf-8")
 
 
+async def _resume(head: list[str], rest: AsyncIterator[str]) -> AsyncIterator[str]:
+    """Re-attach the already-received first chunk(s) to the rest of the stream.
+
+    Closes ``rest`` on the way out, so a client disconnect still releases the
+    provider's connection promptly rather than whenever it is collected.
+    """
+    try:
+        for chunk in head:
+            yield chunk
+        async for chunk in rest:
+            yield chunk
+    finally:
+        aclose = getattr(rest, "aclose", None)
+        if aclose is not None:
+            await aclose()
+
+
 def create_app(provider=None, max_hold: int = DEFAULT_MAX_HOLD) -> FastAPI:
     """Build the gateway application.
 
@@ -144,17 +161,36 @@ def create_app(provider=None, max_hold: int = DEFAULT_MAX_HOLD) -> FastAPI:
     async def generate(request: GenerateRequest, http_request: Request):
         """Proxy a prompt upstream and stream the redacted response back.
 
-        A provider that fails *before* any bytes are sent still gets a real
-        502. Once streaming has begun the status is committed, so mid-stream
-        failures are handled inside :func:`redacted_stream` instead.
+        The first chunk is awaited before the response starts, so a provider
+        that fails *before* producing anything gets a real 502. Once streaming
+        has begun the status is committed, so mid-stream failures are handled
+        inside :func:`redacted_stream` instead.
         """
         request_id = resolve_request_id(http_request.headers.get(REQUEST_ID_HEADER))
+        # Wait for the first chunk before committing a status. Provider
+        # streams are async generators, so a missing API key or a refused
+        # connection only surfaces on the first iteration; without this the
+        # 502 below never fired and the client got a 200 holding nothing but
+        # the error sentinel.
+        head: list[str] = []
         try:
             source = app.state.provider.stream(request.prompt)
-        except UpstreamStreamError as exc:
+            try:
+                head.append(await anext(source))
+            except StopAsyncIteration:
+                pass  # an empty response is still a successful one
+        except Exception as exc:  # noqa: BLE001 - logged here, sanitized below
             # Failed before any bytes were sent, so a real status code is still
-            # available.
-            logger.error("request_id=%s provider unavailable: %s", request_id, exc)
+            # available. Only the exception type is logged for unexpected
+            # failures, matching the mid-stream path.
+            if isinstance(exc, UpstreamStreamError):
+                logger.error("request_id=%s provider unavailable: %s", request_id, exc)
+            else:
+                logger.exception(
+                    "request_id=%s provider failed before streaming: %s",
+                    request_id,
+                    type(exc).__name__,
+                )
             return JSONResponse(
                 {
                     "error": {
@@ -167,7 +203,9 @@ def create_app(provider=None, max_hold: int = DEFAULT_MAX_HOLD) -> FastAPI:
                 headers={REQUEST_ID_HEADER: request_id},
             )
         return StreamingResponse(
-            redacted_stream(source, max_hold=app.state.max_hold, request_id=request_id),
+            redacted_stream(
+                _resume(head, source), max_hold=app.state.max_hold, request_id=request_id
+            ),
             media_type="text/plain; charset=utf-8",
             headers={
                 "Cache-Control": "no-store",

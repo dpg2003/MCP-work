@@ -173,8 +173,16 @@ one sanitized sentinel, and closes:
 
 A clean close, not a hang, carrying no provider detail. Tests plant a password
 and an internal hostname in the upstream exception and assert neither reaches
-the client. A provider that fails *before* any bytes are sent still gets a
-proper `502` with a structured error body.
+the client.
+
+A provider that fails *before* producing its first chunk gets a proper `502`
+with a structured error body instead. Providers are async generators, so an
+error like a missing `ANTHROPIC_API_KEY` only surfaces on the first iteration;
+the gateway therefore awaits the first chunk before it commits a status. (An
+earlier version checked only the `stream()` call itself, which never raises
+for a generator, so in production that path returned a 200 holding nothing but
+the sentinel.) Waiting for the first chunk does not delay the first byte: the
+response had nothing to send before that chunk anyway.
 
 ## Performance
 
