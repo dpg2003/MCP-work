@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from collections.abc import AsyncIterator
 
@@ -43,9 +44,30 @@ ERROR_SENTINEL = "\n[gateway-error] upstream_stream_failed\n"
 REQUEST_ID_HEADER = "X-Request-Id"
 
 
+# A caller-supplied id is echoed in a response header and written into every
+# log line for the request, so it is accepted only if it is short and made of
+# characters that cannot break either: no CR/LF (forged log lines), no spaces,
+# nothing outside ASCII. Anything else is replaced, not rejected -- a bad trace
+# header is no reason to fail the user's request.
+MAX_REQUEST_ID_LENGTH = 128
+_REQUEST_ID_PATTERN = re.compile(rf"[A-Za-z0-9._:\-]{{1,{MAX_REQUEST_ID_LENGTH}}}")
+
+
 def new_request_id() -> str:
     """Mint a correlation id for one request."""
     return f"req_{uuid.uuid4().hex[:16]}"
+
+
+def resolve_request_id(supplied: str | None) -> str:
+    """The caller's ``X-Request-Id`` if it is safe to log and echo, else a fresh one.
+
+    Safe means 1..``MAX_REQUEST_ID_LENGTH`` characters drawn from ASCII
+    letters, digits and ``. _ : -`` -- enough for UUIDs, W3C trace ids and
+    most vendors' request ids.
+    """
+    if supplied is not None and _REQUEST_ID_PATTERN.fullmatch(supplied):
+        return supplied
+    return new_request_id()
 
 
 class GenerateRequest(BaseModel):
@@ -126,7 +148,7 @@ def create_app(provider=None, max_hold: int = DEFAULT_MAX_HOLD) -> FastAPI:
         502. Once streaming has begun the status is committed, so mid-stream
         failures are handled inside :func:`redacted_stream` instead.
         """
-        request_id = http_request.headers.get(REQUEST_ID_HEADER) or new_request_id()
+        request_id = resolve_request_id(http_request.headers.get(REQUEST_ID_HEADER))
         try:
             source = app.state.provider.stream(request.prompt)
         except UpstreamStreamError as exc:

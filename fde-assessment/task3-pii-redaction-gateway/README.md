@@ -258,6 +258,12 @@ first byte, so when something fails mid-stream that id is the only thing a user
 can quote — it is stamped on the failure log line, and a test asserts the two
 match.
 
+Because a caller's id ends up in a response header and in every log line for
+the request, it is kept only if it is 1–128 characters of ASCII letters, digits
+and `. _ : -` (UUIDs, W3C trace ids and `traceparent` all fit). Anything else,
+such as a newline that would forge a log line, non-ASCII, or an oversized
+value, is replaced with a generated `req_…` id rather than failing the request.
+
 ## The provider integration
 
 The redaction algorithm was always well covered — every secret split at every
