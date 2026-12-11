@@ -93,9 +93,13 @@ For each chunk:
    - with `len(buffer) - max_hold` as a floor, capping how much can ever be
      held.
 3. Redact every match ending at or before `emit_limit`. Matching runs against
-   the **whole** buffer, so `\b` and neighbouring context are evaluated
-   correctly, but only settled matches are substituted.
-4. Emit `buffer[:emit_limit]`; keep the rest.
+   the **whole** buffer plus the last character already consumed, so `\b` and
+   neighbouring context are evaluated exactly as in the complete text, but
+   only settled matches are substituted. (Without that one character,
+   `café` + `4111111111111111` was redacted when streamed but not in one pass:
+   the start of the buffer looked like a word boundary.)
+4. Emit `buffer[:emit_limit]`; keep the rest, and remember its last consumed
+   character as the next drain's context.
 
 `close()` sets `emit_limit = len(buffer)`: the tail goes through the same
 redaction and is flushed. It is never dropped. But redaction only replaces

@@ -222,8 +222,12 @@ def _is_real_match(match: re.Match[str]) -> bool:
     return True
 
 
-def find_matches(text: str) -> Iterable[re.Match[str]]:
+def find_matches(text: str, start: int = 0) -> Iterable[re.Match[str]]:
     """Yield the matches that survive post-filtering, in order, non-overlapping.
+
+    Scanning begins at ``start``; characters before it are context only. They
+    are never matched, but ``\\b`` sees them, so a match can be judged
+    exactly as it would be inside the longer text they came from.
 
     A card candidate that fails Luhn is never allowed to consume its span,
     because a real card may overlap it. The 16-digit reading at the same start
@@ -238,7 +242,7 @@ def find_matches(text: str) -> Iterable[re.Match[str]]:
     pattern = _pattern_for(text)
     if pattern is None:
         return
-    position = 0
+    position = start
     while (match := pattern.search(text, position)) is not None:
         if _is_real_match(match):
             yield match
@@ -320,6 +324,11 @@ class StreamRedactor:
             raise ValueError("max_hold below 64 cannot cover the supported patterns")
         self.max_hold = max_hold
         self._buffer = ""
+        # The last character already consumed (emitted or redacted), kept so
+        # that ``\\b`` at the start of the buffer sees what really preceded
+        # it. Without it, "café" + "4111111111111111" redacted the digits when
+        # streamed but not in one pass: start-of-buffer looked like a boundary.
+        self._context = ""
         self._closed = False
         # Observability: the high-water mark proves the buffer stays bounded.
         self.peak_buffer_chars = 0
@@ -395,28 +404,33 @@ class StreamRedactor:
     def _drain(self, limit: int) -> str:
         """Redact and emit ``buffer[:limit]``, retaining the remainder.
 
-        Matching runs against the whole buffer so ``\\b`` and neighbouring
-        context are evaluated correctly, but only matches that end at or
-        before ``limit`` are substituted. A match still open at the buffer end
+        Matching runs against the whole buffer, preceded by the last consumed
+        character, so ``\\b`` and neighbouring context are evaluated exactly
+        as in the complete text; only matches that end at or before ``limit``
+        are substituted. A match still open at the buffer end
         pulls ``limit`` back to its start, so its prefix is never emitted raw.
         """
         buffer = self._buffer
+        offset = len(self._context)
         out: list[str] = []
         position = 0
-        for match in find_matches(buffer):
-            if match.end() <= limit:
-                out.append(buffer[position : match.start()])
+        for match in find_matches(self._context + buffer, offset):
+            match_start, match_end = match.start() - offset, match.end() - offset
+            if match_end <= limit:
+                out.append(buffer[position:match_start])
                 out.append(REPLACEMENT)
-                position = match.end()
+                position = match_end
                 self.redaction_count += 1
             else:
                 # Still open at the buffer end: nothing from its start onwards
                 # is settled yet.
-                limit = min(limit, match.start())
+                limit = min(limit, match_start)
                 break
         if limit < position:  # pragma: no cover - matches are ordered
             limit = position
         out.append(buffer[position:limit])
+        if limit:
+            self._context = buffer[limit - 1]
         self._buffer = buffer[limit:]
         return "".join(out)
 

@@ -514,3 +514,39 @@ def test_typographic_separators_are_recognised(text):
 def test_other_punctuation_is_still_not_a_separator(text):
     """Dots, slashes and en dashes stay non-separators, and an SSN still needs one consistent separator."""
     assert redact_complete(text) == text
+
+
+@pytest.mark.parametrize(
+    "chunks",
+    [
+        ["café", "4111111111111111 done"],
+        ["Straß", f"{SSN} x"],
+        ["東京", f"{VISA} y"],
+        ["ñ", "4111 1111 1111 1111 z"],
+    ],
+    ids=["e-acute-card", "sharp-s-ssn", "cjk-card", "n-tilde-spaced-card"],
+)
+def test_word_boundary_sees_text_that_was_already_emitted(chunks):
+    """A non-ASCII letter emitted in an earlier chunk still blocks ``\\b`` before the next chunk's digits.
+
+    Those letters are word characters but cannot start an email, so the
+    redactor emits them straight away. Before it kept one character of
+    context, the next buffer began "at a boundary" and the digits were
+    redacted when streamed but not in one pass.
+    """
+    text = "".join(chunks)
+    assert stream_through(chunks) == redact_complete(text) == text
+
+
+def test_random_chunking_next_to_non_ascii_letters_matches_the_oracle():
+    """3000 random texts gluing secrets to non-ASCII word characters, streamed in random chunks."""
+    rng = random.Random(20261211)
+    pieces = [VISA, VISA_SPACED, SSN, AMEX, EMAIL, "é", "ß", "東", "ñ", " ", ".", "a", "7"]
+    for _ in range(3000):
+        text = "".join(rng.choice(pieces) for _ in range(rng.randint(1, 8)))
+        chunks, position = [], 0
+        while position < len(text):
+            step = rng.randint(1, 12)
+            chunks.append(text[position:position + step])
+            position += step
+        assert stream_through(chunks) == redact_complete(text), (text, chunks)
