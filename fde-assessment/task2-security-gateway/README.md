@@ -147,20 +147,28 @@ error — which is what an MCP client is actually equipped to parse.
 - **`tools/list` is unauthenticated.** Discovery returns static public metadata;
   refusing it breaks every client's bootstrap without protecting anything.
   Flip `REQUIRE_AUTH_FOR_LIST = True` in `gateway.py` to change this.
-- **The `admin_` prefix check is exact and case-sensitive** — a literal
-  `name.startswith("admin_")`. So:
-  - `notadmin_reset` is **not** privileged. It does not *start with* the prefix;
-    a substring check here would be the bug, not the fix.
-  - `Admin_Reset` is **not** privileged. With this downstream that is safe: its
-    tool namespace is case-sensitive, so `Admin_Reset` is not the name of any
-    real tool and gets a `-32601` from downstream rather than privileged access.
-  - ` admin_reset_key` (leading space) is likewise not the prefix and not a real
-    tool. Both are covered by tests.
-  - The safety of this rests on two things the gateway cannot check itself:
-    every privileged tool must be named with the exact lowercase `admin_`
-    prefix, and the downstream server must match tool names exactly. A
-    privileged tool named `Admin_reset` or `reset_key`, or a downstream that
-    folds case or trims whitespace, would be reachable by a viewer.
+- **The `admin_` prefix check runs on a canonical form of the name** — NFKC,
+  then whitespace and invisible format characters (zero-width spaces/joiners,
+  bidi controls, BOM) removed, then case-folded — and is still a *prefix*
+  test. So:
+  - `notadmin_reset`, `get_admin_report` and `administrator` are **not**
+    privileged. They do not *start with* the prefix; a substring check here
+    would be the bug, not the fix.
+  - `Admin_Reset`, `ADMIN_RESET_KEY`, ` admin_reset_key` (leading space),
+    `ad\u200bmin_reset_key` (zero-width space) and full-width `ａｄｍｉｎ_x` **are**
+    privileged, so a viewer gets `-32001` and nothing is forwarded. All are
+    covered by tests.
+  - This errs in the fail-closed direction on purpose. The worst case is a
+    viewer refused a tool whose name merely looks like an admin tool. The
+    alternative, an exact case-sensitive match, was only safe if the
+    downstream also matched names exactly; one that folds case or trims
+    whitespace would have turned `Admin_reset_key` into privilege escalation.
+  - Normalization feeds only the decision. The request is forwarded with the
+    name unchanged, so an admin calling `Admin_Reset` still gets the
+    downstream's own `-32601`.
+  - What the gateway still cannot check: a privileged tool that does not carry
+    the prefix at all (`reset_key`). Naming privileged tools `admin_*` is the
+    downstream's side of the contract.
 - **Roles fail closed.** Only the exact strings `admin` and `viewer` are
   accepted. `superadmin`, `ADMIN`, `null`, `1`, and an absent `role` are all
   rejected at token verification — even when the signature is valid. An unknown

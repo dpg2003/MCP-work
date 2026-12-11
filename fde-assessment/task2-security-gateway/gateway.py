@@ -40,6 +40,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import unicodedata
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -51,20 +52,23 @@ from tokens import ADMIN_ROLE, InvalidToken, Principal, get_secret, parse_author
 
 logger = logging.getLogger("fde.gateway")
 
-# Tool-name prefix marking a privileged tool. Matched case-sensitively with a
-# literal ``str.startswith``:
-#   * "admin_reset_key"  -> privileged
-#   * "notadmin_reset"   -> NOT privileged (it does not start with the prefix)
-#   * "Admin_Reset"      -> NOT privileged, and therefore reachable by a viewer
+# Tool-name prefix marking a privileged tool. The check runs on a canonical
+# form of the name (see ``_canonical_tool_name``) and is still a prefix test,
+# not a substring test:
+#   * "admin_reset_key"            -> privileged
+#   * "Admin_Reset", "ADMIN_X"     -> privileged (case folded)
+#   * " admin_reset_key"           -> privileged (whitespace removed)
+#   * "\uff41dmin_x" (full-width a) -> privileged (NFKC)
+#   * "ad\u200bmin_x" (zero-width)  -> privileged (format characters removed)
+#   * "notadmin_reset"             -> NOT privileged (does not start with it)
 #
-# The case-sensitive choice is deliberate, and safe only under two conditions
-# the gateway itself cannot check: every privileged downstream tool is named
-# with the exact lowercase "admin_" prefix, and the downstream server matches
-# tool names exactly (case-sensitively). Then "Admin_Reset" is not the name of
-# any real tool, so letting it through gets a -32601 from downstream rather
-# than privileged access. If either condition breaks -- a privileged tool named
-# "Admin_reset" or "reset_key", or a downstream that folds case -- a viewer can
-# reach it. See ``_is_privileged`` and the README for the full argument.
+# Erring towards "privileged" is the fail-closed direction: the worst case is
+# a viewer refused a tool whose name merely looks like an admin tool. Matching
+# the raw name exactly would only be safe if the downstream server also
+# matched names exactly; a downstream that folds case or trims whitespace
+# would turn "Admin_reset_key" into a working privilege escalation. A
+# privileged tool that does not carry the prefix at all ("reset_key") is still
+# out of the gateway's reach -- naming is the downstream's contract.
 ADMIN_TOOL_PREFIX = "admin_"
 
 REQUIRE_AUTH_FOR_LIST = False
@@ -156,9 +160,29 @@ def _looks_like_request(message: Any) -> bool:
     )
 
 
+def _canonical_tool_name(tool_name: str) -> str:
+    """``tool_name`` as a lenient downstream might read it, for the privilege check only.
+
+    NFKC folds compatibility forms (full-width letters, ligatures) to ASCII;
+    format characters (Unicode category Cf: zero-width spaces and joiners,
+    bidi controls, BOM) and whitespace are removed; then the result is
+    case-folded. The forwarded request still carries the name unchanged.
+    """
+    normalized = unicodedata.normalize("NFKC", tool_name)
+    visible = "".join(
+        ch for ch in normalized if not ch.isspace() and unicodedata.category(ch) != "Cf"
+    )
+    return visible.casefold()
+
+
 def _is_privileged(tool_name: str) -> bool:
-    """Exact, case-sensitive prefix test. No normalisation, no fuzzy matching."""
-    return tool_name.startswith(ADMIN_TOOL_PREFIX)
+    """Whether the canonical form of ``tool_name`` starts with ``admin_``.
+
+    A prefix test, never a substring test, so "notadmin_reset" is not
+    privileged. Case, whitespace, invisible-character and full-width variants
+    of the prefix are all privileged; see ``ADMIN_TOOL_PREFIX``.
+    """
+    return _canonical_tool_name(tool_name).startswith(ADMIN_TOOL_PREFIX)
 
 
 # --------------------------------------------------------------------------

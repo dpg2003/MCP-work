@@ -176,8 +176,9 @@ traffic at all**.
   scheme per RFC 7235, case-sensitive token.
 - `gateway.authorize(message, principal, auth_failure)` — the policy in one
   function. Raises `Denied` with the code and HTTP status to use.
-- `gateway._is_privileged(tool_name)` — the exact, case-sensitive
-  `startswith("admin_")` check.
+- `gateway._is_privileged(tool_name)` — the `startswith("admin_")` check, run
+  on an NFKC-normalized, case-folded name with whitespace and invisible
+  format characters removed, so `Admin_Reset` and ` admin_x` are privileged.
 - `gateway._forward(app, payload)` — the only place that talks downstream, and
   the only place upstream failures are converted into a fixed `reason` enum.
 - `downstream.CALL_LOG` — records everything that actually arrived; the tests
@@ -548,9 +549,11 @@ Each is documented in the relevant task README:
 - **Fail closed everywhere.** Unknown role claims, absent tool names, malformed
   tokens, extra tool arguments, and unparseable frames are all rejections,
   never permissive defaults.
-- **Case sensitivity is explicit.** Customer-id prefixes, tool names, and the
-  `admin_` prefix are matched case-sensitively, with the reasoning and
-  near-miss tests written down in each case.
+- **Case sensitivity is explicit.** Customer-id prefixes and tool names are
+  matched case-sensitively; the `admin_` privilege check deliberately is not
+  (case, whitespace and look-alike variants all count as privileged, the
+  fail-closed direction). The reasoning and near-miss tests are written down
+  in each case.
 - **Large inputs are rejected, never truncated.** Oversized refund amounts and
   reason strings get a clean `-32602` rather than being silently clipped.
 - **Unicode is handled at the right layer.** Task 3 redacts on `str` and

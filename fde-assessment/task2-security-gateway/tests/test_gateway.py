@@ -126,29 +126,51 @@ async def test_prefix_check_is_exact_not_substring(client, viewer_token, call_lo
     assert call_log.tool_calls == ["notadmin_reset"]
 
 
-async def test_prefix_check_is_case_sensitive_and_that_is_safe(client, viewer_token, call_log):
-    """'Admin_Reset' is not the admin prefix — and is not a real tool either.
+@pytest.mark.parametrize(
+    "name",
+    [
+        "Admin_Reset",
+        "ADMIN_RESET_KEY",
+        " admin_reset_key",
+        "admin_reset_key ",
+        "\tadmin_reset_key",
+        "ad min_reset_key",
+        "\u200badmin_reset_key",   # zero-width space
+        "ad\u200dmin_reset_key",   # zero-width joiner
+        "\ufeffadmin_reset_key",   # byte-order mark
+        "\u202eadmin_reset_key",   # right-to-left override
+        "\uff41\uff44\uff4d\uff49\uff4e_reset_key",  # full-width "admin"
+        "admin\uff3freset_key",    # full-width low line
+        "\u0041DMIN_reset_key",
+    ],
+)
+async def test_lookalike_admin_names_are_privileged_too(client, viewer_token, call_log, name):
+    """Case, whitespace, invisible-character and full-width variants of the prefix are blocked for viewers.
 
-    The case-sensitive check lets it through to the downstream server, which
-    answers -32601. No privileged tool is reachable, because the downstream
-    namespace is itself case-sensitive.
+    None of these reach the downstream server. If they did, a downstream that
+    folds case or trims whitespace would hand a viewer the real admin tool.
     """
-    response = await post(client, call("Admin_Reset"), bearer(viewer_token))
-    assert response.json()["error"]["code"] == -32601
+    response = await post(client, call(name), bearer(viewer_token))
+    assert response.status_code == 200
+    assert response.json()["error"]["code"] == UNAUTHORIZED_TOOL_CALL, repr(name)
+    assert call_log.count == 0
+
+
+async def test_lookalike_admin_names_still_reach_downstream_for_admins(client, admin_token, call_log):
+    """Normalization only feeds the privilege decision; the name is forwarded byte-for-byte."""
+    response = await post(client, call("Admin_Reset"), bearer(admin_token))
+    assert response.json()["error"]["code"] == -32601  # not a real tool downstream
     assert call_log.tool_calls == ["Admin_Reset"]
-    # And crucially: the real tool stays blocked.
-    blocked = await post(client, call("admin_reset_key"), bearer(viewer_token))
-    assert blocked.json()["error"]["code"] == UNAUTHORIZED_TOOL_CALL
 
 
-async def test_leading_whitespace_does_not_smuggle_a_privileged_call(
-    client, viewer_token, call_log
+@pytest.mark.parametrize("name", ["notadmin_reset", "get_admin_report", "administrator", "admin"])
+async def test_names_that_do_not_start_with_the_prefix_are_not_privileged(
+    client, viewer_token, call_log, name
 ):
-    """A leading space does not match the prefix and is not a real tool either, so nothing privileged becomes reachable."""
-    response = await post(client, call(" admin_reset_key"), bearer(viewer_token))
-    # Not privileged by prefix, but also not a real tool downstream.
+    """Still a prefix test after normalization: these are forwarded, and downstream rejects them as unknown."""
+    response = await post(client, call(name), bearer(viewer_token))
     assert response.json()["error"]["code"] == -32601
-    assert call_log.tool_calls == [" admin_reset_key"]
+    assert call_log.tool_calls == [name]
 
 
 # --------------------------------------------------------------------------
