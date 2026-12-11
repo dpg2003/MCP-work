@@ -111,7 +111,11 @@ JWT-shaped, deliberately **not** JWT:
   everything downstream of it consumes a `Principal`.
 
 Claims: `sub`, `role`, `iat`, `exp`. Expiry is enforced (exclusive bound: a token
-is dead *at* `exp`).
+is dead *at* `exp`). There is no revocation list, so lifetime is capped too:
+`verify()` rejects any token whose signed `exp - iat` exceeds
+`MAX_TTL_SECONDS` (24 h), or whose `iat` is missing or more than 60 s in the
+future, even when the signature is valid; `issue()` refuses to mint such a
+token. A leaked token is therefore usable for at most a day.
 
 ## Policy
 

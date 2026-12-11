@@ -201,7 +201,7 @@ async def test_token_signed_with_the_wrong_secret_is_rejected(client, call_log):
 
 async def test_token_signed_with_the_old_public_default_secret_is_rejected(client, call_log):
     """The former fallback secret is in the repo, so an admin token forged with it must get a 401."""
-    forged = tokens.issue("attacker", "admin", ttl_seconds=10**9, secret=OLD_PUBLIC_DEFAULT_SECRET)
+    forged = tokens.issue("attacker", "admin", secret=OLD_PUBLIC_DEFAULT_SECRET)
     response = await post(client, call("admin_reset_key"), bearer(forged))
     assert response.status_code == 401
     assert response.json()["error"]["code"] == UNAUTHENTICATED
@@ -245,7 +245,8 @@ async def test_unexpected_role_claims_fail_closed(client, role, call_log):
     import json
     from hashlib import sha256
 
-    claims = {"sub": "x@example.com", "role": role, "iat": 0, "exp": 9999999999}
+    now = int(time.time())
+    claims = {"sub": "x@example.com", "role": role, "iat": now, "exp": now + 600}
     segment = (
         base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":"), sort_keys=True).encode())
         .rstrip(b"=")
@@ -259,6 +260,7 @@ async def test_unexpected_role_claims_fail_closed(client, role, call_log):
     # Correctly signed, so this really is testing the role check, not the HMAC.
     response = await post(client, call("admin_reset_key"), bearer(f"{segment}.{signature}"))
     assert response.status_code == 401
+    assert response.json()["error"]["data"]["reason"].startswith("unrecognised role claim")
     assert call_log.count == 0
 
 
@@ -269,7 +271,8 @@ async def test_token_with_no_role_field_fails_closed(client, call_log):
     import json
     from hashlib import sha256
 
-    claims = {"sub": "x@example.com", "exp": 9999999999}
+    now = int(time.time())
+    claims = {"sub": "x@example.com", "iat": now, "exp": now + 600}
     segment = (
         base64.urlsafe_b64encode(json.dumps(claims, separators=(",", ":")).encode())
         .rstrip(b"=")
@@ -282,6 +285,7 @@ async def test_token_with_no_role_field_fails_closed(client, call_log):
     )
     response = await post(client, call("get_weather"), bearer(f"{segment}.{signature}"))
     assert response.status_code == 401
+    assert response.json()["error"]["data"]["reason"] == "unrecognised role claim: None"
     assert call_log.count == 0
 
 

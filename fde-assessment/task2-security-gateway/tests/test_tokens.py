@@ -110,7 +110,7 @@ def test_token_signed_with_the_old_public_default_is_rejected(monkeypatch):
     Checked both with a real secret configured (rejected as a forgery) and with
     none configured (no key at all, rather than the old default).
     """
-    forged = tokens.issue("attacker", "admin", ttl_seconds=10**9, secret=OLD_PUBLIC_DEFAULT_SECRET)
+    forged = tokens.issue("attacker", "admin", secret=OLD_PUBLIC_DEFAULT_SECRET)
     with pytest.raises(tokens.InvalidToken):
         tokens.parse_authorization_header(f"Bearer {forged}")
 
@@ -176,3 +176,56 @@ def test_explicit_short_secret_is_refused_for_issue_and_verify(monkeypatch, shor
     good = tokens.issue("a@b.c", "admin", secret=SECRET)
     with pytest.raises(tokens.SecretNotConfigured, match="explicit"):
         tokens.verify(good, secret=short)
+
+
+def _signed(claims: dict) -> str:
+    """A token carrying exactly ``claims``, correctly signed with ``SECRET``.
+
+    Lets a test reach the claim checks that run after the signature check,
+    including claims ``issue()`` itself would refuse to produce.
+    """
+    import json
+
+    segment = tokens._b64encode(json.dumps(claims, separators=(",", ":")).encode())
+    return f"{segment}.{tokens._sign(segment, SECRET)}"
+
+
+def test_lifetime_at_the_maximum_is_accepted():
+    """exp - iat == MAX_TTL_SECONDS is the longest lifetime that still verifies."""
+    token = tokens.issue("a@b.c", "admin", ttl_seconds=tokens.MAX_TTL_SECONDS, secret=SECRET, issued_at=1_000)
+    assert tokens.verify(token, secret=SECRET, now=1_001).is_admin
+
+
+@pytest.mark.parametrize(
+    ("claims", "reason"),
+    [
+        ({"sub": "a", "role": "admin", "iat": 1_000, "exp": 1_000 + 24 * 3600 + 1}, "token lifetime exceeds maximum"),
+        ({"sub": "a", "role": "admin", "iat": 0, "exp": 9_999_999_999}, "token lifetime exceeds maximum"),
+        ({"sub": "a", "role": "admin", "exp": 2_000}, "missing or non-integer iat claim"),
+        ({"sub": "a", "role": "admin", "iat": "1000", "exp": 2_000}, "missing or non-integer iat claim"),
+        ({"sub": "a", "role": "admin", "iat": True, "exp": 2_000}, "missing or non-integer iat claim"),
+        ({"sub": "a", "role": "admin", "iat": 1_500, "exp": 2_000}, "token issued in the future"),
+    ],
+    ids=["one-second-over", "decades", "no-iat", "string-iat", "bool-iat", "future-iat"],
+)
+def test_correctly_signed_tokens_with_bad_lifetimes_are_rejected(claims, reason):
+    """A valid signature does not rescue a token whose lifetime claims are out of bounds.
+
+    Checked at now=1_001: every token here is unexpired, so the rejection is
+    the lifetime check and not the expiry check.
+    """
+    with pytest.raises(tokens.InvalidToken, match=reason):
+        tokens.verify(_signed(claims), secret=SECRET, now=1_001)
+
+
+def test_iat_within_the_clock_skew_allowance_is_accepted():
+    """A token stamped up to CLOCK_SKEW_SECONDS ahead of the verifier's clock still verifies."""
+    claims = {"sub": "a", "role": "viewer", "iat": 1_000 + tokens.CLOCK_SKEW_SECONDS, "exp": 2_000}
+    assert tokens.verify(_signed(claims), secret=SECRET, now=1_000).role == "viewer"
+
+
+@pytest.mark.parametrize("ttl", [0, -1, 24 * 3600 + 1, 10**9, 1.5, True, "60"])
+def test_issue_refuses_lifetimes_outside_the_allowed_range(ttl):
+    """issue() will not mint a token that verify() would refuse, or one with a nonsensical lifetime."""
+    with pytest.raises(ValueError, match="ttl_seconds"):
+        tokens.issue("a@b.c", "viewer", ttl_seconds=ttl, secret=SECRET)

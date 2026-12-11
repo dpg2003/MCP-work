@@ -18,8 +18,9 @@ Why not real OAuth / JWT?
   downstream of it consumes a ``Principal``.
 
 Verification is fail-closed at every step: bad base64, bad JSON, a payload that
-is not an object, a missing/invalid ``exp``, a signature mismatch, or an
-unrecognised role all raise ``InvalidToken``.
+is not an object, a missing/invalid ``exp`` or ``iat``, a lifetime longer than
+``MAX_TTL_SECONDS``, a signature mismatch, or an unrecognised role all raise
+``InvalidToken``.
 """
 
 from __future__ import annotations
@@ -40,6 +41,14 @@ VIEWER_ROLE = "viewer"
 KNOWN_ROLES = frozenset({ADMIN_ROLE, VIEWER_ROLE})
 
 DEFAULT_TTL_SECONDS = 3600
+
+# A leaked token is only as bad as its remaining lifetime, and nothing else
+# (no revocation list) can cut that short. So verify() refuses any token whose
+# signed lifetime (exp - iat) exceeds a day, even one with a valid signature,
+# and issue() refuses to mint one. A small allowance covers issuer/verifier
+# clock skew for tokens that claim to be issued slightly in the future.
+MAX_TTL_SECONDS = 24 * 3600
+CLOCK_SKEW_SECONDS = 60
 
 # A real token is ~200 characters. Anything far longer is not one of ours, and
 # refusing it before hashing keeps a hostile header from costing an HMAC over
@@ -148,6 +157,9 @@ def issue(subject: str, role: str, ttl_seconds: int = DEFAULT_TTL_SECONDS,
     """Mint a token. Used by the test suite and the ``mint-token`` CLI."""
     if role not in KNOWN_ROLES:
         raise ValueError(f"refusing to issue a token for unknown role {role!r}")
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) \
+            or not 0 < ttl_seconds <= MAX_TTL_SECONDS:
+        raise ValueError(f"ttl_seconds must be an int in 1..{MAX_TTL_SECONDS}, got {ttl_seconds!r}")
     now = int(time.time()) if issued_at is None else issued_at
     payload = {"sub": subject, "role": role, "iat": now, "exp": now + ttl_seconds}
     segment = _b64encode(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
@@ -186,8 +198,17 @@ def verify(token: str, secret: bytes | None = None, now: float | None = None) ->
     expires_at = claims.get("exp")
     if not isinstance(expires_at, int) or isinstance(expires_at, bool):
         raise InvalidToken("missing or non-integer exp claim")
-    if (time.time() if now is None else now) >= expires_at:
+    current = time.time() if now is None else now
+    if current >= expires_at:
         raise InvalidToken("token expired")
+
+    issued_at = claims.get("iat")
+    if not isinstance(issued_at, int) or isinstance(issued_at, bool):
+        raise InvalidToken("missing or non-integer iat claim")
+    if issued_at > current + CLOCK_SKEW_SECONDS:
+        raise InvalidToken("token issued in the future")
+    if expires_at - issued_at > MAX_TTL_SECONDS:
+        raise InvalidToken("token lifetime exceeds maximum")
 
     role = claims.get("role")
     if role not in KNOWN_ROLES:
