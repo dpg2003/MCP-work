@@ -221,8 +221,9 @@ async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.C
         ) from exc
     except MCPError:
         raise
-    except Exception as exc:  # pragma: no cover - defensive
-        # Never leak an internal traceback over the wire.
+    except Exception as exc:
+        # Never leak an internal traceback over the wire. Exercised by
+        # tests/test_internal_errors.py with a datastore patched to raise.
         logger.exception("unhandled error in tool %s", tool_name)
         raise MCPError(code=INTERNAL_ERROR, message="Internal server error") from exc
 

@@ -32,10 +32,18 @@ class StdioClient:
     is exactly what the malformed-input tests need.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, command: list[str] | None = None) -> None:
+        """Start the server subprocess.
+
+        Args:
+            command: Override the process to launch. Defaults to
+                ``python server.py``; the fault-injection tests pass a small
+                bootstrap that patches the datastore and then runs the same
+                ``server.main()``.
+        """
         env = dict(os.environ, PYTHONUNBUFFERED="1")
         self.proc = subprocess.Popen(
-            [sys.executable, str(SERVER_PATH)],
+            command or [sys.executable, str(SERVER_PATH)],
             cwd=str(PROJECT_ROOT),
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

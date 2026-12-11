@@ -15,6 +15,7 @@ guaranteed stdout purity.
 | `tests/conftest.py` | `StdioClient` — a raw JSON-RPC client that drives the server as a subprocess |
 | `tests/test_tools.py` | Validation and tool behaviour, over the wire |
 | `tests/test_transport.py` | stdout purity, malformed envelopes, pipelined concurrency |
+| `tests/test_internal_errors.py` | The `-32603` catch-all, with a fault injected into the real server process |
 
 See the [root README](../../README.md) for the per-function reference.
 
@@ -76,6 +77,14 @@ actually crossed the transport.
 "customer does not exist" off `-32602` lets a client tell *"your request was
 garbage, retrying is pointless"* apart from *"that customer isn't here, another
 one might be"*.
+
+`-32603` carries only the fixed message `Internal server error`; the traceback
+goes to stderr. `tests/test_internal_errors.py` proves it over the real pipe by
+starting the server with a datastore method patched to raise an exception that
+carries a planted password. The client gets a bare `-32603`, the password and
+traceback never appear on stdout, stderr has the full traceback, and the server
+keeps serving. Without the catch-all, the SDK's own handler sends the exception
+text to the client, and those tests fail.
 
 ## How stdout purity is guaranteed
 
