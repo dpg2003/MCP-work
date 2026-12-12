@@ -15,6 +15,7 @@ import time
 import pytest
 
 from circuit_breaker import BreakerPolicy, BreakerState, CircuitBreaker
+from errors import UPSTREAM_UNAVAILABLE, GatewayError
 from providers import ProviderRejected, ProviderTimeout, StubProvider
 from router import ModelRouter
 
@@ -247,13 +248,23 @@ async def test_recovery_restores_the_primary_without_a_restart():
 
 
 async def test_a_non_retryable_rejection_does_not_open_the_circuit():
-    """A bad request must not take a healthy provider out of rotation."""
+    """A bad request must not take a healthy provider out of rotation.
+
+    Each attempt must fail with the gateway's own error for the rejection,
+    reach the primary every time (the breaker never skips it) and never fall
+    through to the secondary, which would only repeat the same bad request.
+    """
     picky = StubProvider("primary", error=ProviderRejected("primary", "400"))
-    router = ModelRouter(picky, StubProvider("secondary"), timeout_ms=500,
+    secondary = StubProvider("secondary")
+    router = ModelRouter(picky, secondary, timeout_ms=500,
                          attempts_per_provider=1,
                          breaker_policy=BreakerPolicy(failure_threshold=1,
                                                       recovery_seconds=60))
     for _ in range(5):
-        with pytest.raises(Exception):
+        with pytest.raises(GatewayError) as caught:
             await router.complete("x", 8)
+        assert caught.value.error_type == UPSTREAM_UNAVAILABLE
+        assert caught.value.details["attempts"] == ["primary:rejected"]
+    assert picky.call_count == 5
+    assert secondary.call_count == 0
     assert router.health()["providers"][0]["state"] == "closed"
