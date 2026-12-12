@@ -7,6 +7,10 @@ unbounded amount of a worker's memory or CPU with a single request.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -240,3 +244,44 @@ async def test_interactive_api_docs_are_not_served(client, path):
     """FastAPI's schema and docs pages are switched off: unauthenticated, and no client needs them."""
     response = await client.get(path)
     assert response.status_code == 404
+
+
+# --------------------------------------------------------------------------
+# Numeric settings from the environment
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("raw", ["0", "-1", "abc", "1.5", "1e6"])
+def test_an_unusable_limit_names_the_variable(monkeypatch, raw):
+    """Zero, negatives and non-integers are refused with the variable's name."""
+    monkeypatch.setenv("GATEWAY_MAX_BODY_BYTES", raw)
+    with pytest.raises(ValueError, match="GATEWAY_MAX_BODY_BYTES"):
+        gateway.env_int("GATEWAY_MAX_BODY_BYTES", 1024)
+
+
+@pytest.mark.parametrize("raw", ["", "  "])
+def test_an_empty_limit_counts_as_unset(monkeypatch, raw):
+    """``VAR=`` means not configured."""
+    monkeypatch.setenv("GATEWAY_MAX_BATCH_SIZE", raw)
+    assert gateway.env_int("GATEWAY_MAX_BATCH_SIZE", 100) == 100
+
+
+def test_a_valid_limit_is_parsed(monkeypatch):
+    """Good values parse, surrounding whitespace allowed; keep-alive may be zero."""
+    monkeypatch.setenv("GATEWAY_MAX_BATCH_SIZE", " 7 ")
+    monkeypatch.setenv("GATEWAY_MAX_KEEPALIVE", "0")
+    assert gateway.env_int("GATEWAY_MAX_BATCH_SIZE", 100) == 7
+    assert gateway.env_int("GATEWAY_MAX_KEEPALIVE", 20, minimum=0) == 0
+
+
+@pytest.mark.parametrize("name", [
+    "GATEWAY_MAX_BODY_BYTES", "GATEWAY_MAX_BATCH_SIZE",
+    "GATEWAY_MAX_CONNECTIONS", "GATEWAY_MAX_KEEPALIVE",
+])
+def test_the_gateway_will_not_load_with_a_bad_limit(name):
+    """The limits are read at import, so ``uvicorn gateway:app`` fails at startup."""
+    env = {**os.environ, name: "-1"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway"], cwd=str(Path(gateway.__file__).parent),
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode != 0
+    assert name in result.stderr

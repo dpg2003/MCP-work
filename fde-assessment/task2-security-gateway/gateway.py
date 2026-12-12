@@ -104,16 +104,41 @@ def current_request_id() -> str:
 REQUIRE_AUTH_FOR_LIST = False
 UNAUTHENTICATED_METHODS = frozenset({"tools/list"})
 
+
+def env_int(name: str, default: int, *, minimum: int = 1) -> int:
+    """Read an integer setting from the environment, refusing values that cannot work.
+
+    A bare ``int(os.environ.get(...))`` accepted ``0`` and negatives:
+    ``GATEWAY_MAX_BODY_BYTES=0`` turned every request into a 413 and
+    ``GATEWAY_MAX_BATCH_SIZE=0`` every batch, with nothing in the log to say
+    why. A non-integer crashed the import with a ``ValueError`` that did not
+    name the variable. An empty value counts as unset.
+
+    Raises:
+        ValueError: The value is not an integer, or is below ``minimum``.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+    if value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}, got {raw!r}")
+    return value
+
+
 # Resource limits. Without these the gateway will happily buffer an arbitrarily
 # large body into memory and authorize an arbitrarily long batch -- one
 # unauthenticated request is then enough to exhaust a worker.
-MAX_BODY_BYTES = int(os.environ.get("GATEWAY_MAX_BODY_BYTES", 1024 * 1024))
-MAX_BATCH_SIZE = int(os.environ.get("GATEWAY_MAX_BATCH_SIZE", 100))
+MAX_BODY_BYTES = env_int("GATEWAY_MAX_BODY_BYTES", 1024 * 1024)
+MAX_BATCH_SIZE = env_int("GATEWAY_MAX_BATCH_SIZE", 100)
 
 # Bound the downstream connection pool so a burst cannot exhaust file
 # descriptors, and so backpressure surfaces as queuing rather than collapse.
-MAX_DOWNSTREAM_CONNECTIONS = int(os.environ.get("GATEWAY_MAX_CONNECTIONS", 100))
-MAX_KEEPALIVE_CONNECTIONS = int(os.environ.get("GATEWAY_MAX_KEEPALIVE", 20))
+MAX_DOWNSTREAM_CONNECTIONS = env_int("GATEWAY_MAX_CONNECTIONS", 100)
+MAX_KEEPALIVE_CONNECTIONS = env_int("GATEWAY_MAX_KEEPALIVE", 20, minimum=0)
 
 PAYLOAD_TOO_LARGE = -32600
 PARSE_ERROR = -32700

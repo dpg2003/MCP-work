@@ -214,6 +214,10 @@ error — which is what an MCP client is actually equipped to parse.
 - **Bounded downstream pool** (`GATEWAY_MAX_CONNECTIONS` / `GATEWAY_MAX_KEEPALIVE`,
   default 100/20), so a burst surfaces as queuing rather than exhausting file
   descriptors.
+- **Limits are validated at startup.** A non-integer, or a value below 1 (below
+  0 for keep-alive), stops the gateway from loading with an error naming the
+  variable, instead of silently turning every request into a 413. An empty value
+  counts as unset.
 - **Request ids.** Every response carries `X-Request-Id`, including 400s, 401s
   and 413s that return before any forwarding. A caller-supplied id is kept if
   it is 1–128 characters of `[A-Za-z0-9._:-]`, and otherwise replaced with a
