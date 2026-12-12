@@ -180,8 +180,11 @@ reproduce any failure path by hand.
 every push to `main` (a branch with no pull request can be run by hand from the
 Actions tab, *Run workflow*): `./setup.sh`, then `./run_tests.sh` (docs gate, config check, tooling
 tests and all four suites), then the 54-case matrix. It runs on Python 3.11
-(the dev container's version), 3.12 and 3.13, with Task 3 pinned to the mock
-provider, so it needs no secrets. A separate job runs `pip-audit` on every
+(the dev container's version), 3.12, 3.13 and 3.14, with Task 3 pinned to the
+mock provider, so it needs no secrets. Before the workflow was added, the full
+`./run_tests.sh` was run locally under Python 3.11 and passed; before 3.14 was
+added to it, `./setup.sh`, `./run_tests.sh` and the matrix were run locally
+under 3.14.6 and passed. A separate job runs `pip-audit` on every
 requirements file, and another runs `ruff check .` against the rules in
 `ruff.toml` (likely bugs, not style). To lint locally, from a throwaway
 virtualenv so ruff stays out of the project's:
@@ -198,8 +201,6 @@ A fourth job type-checks each service's modules with mypy (`mypy.ini`,
 python3 -m venv /tmp/mypy && /tmp/mypy/bin/pip install -q mypy==2.4.1
 MYPY=/tmp/mypy/bin/mypy tools/typecheck.sh
 ```
- Before the workflow was added, the full `./run_tests.sh` was
-run locally under Python 3.11 and passed.
 
 ---
 

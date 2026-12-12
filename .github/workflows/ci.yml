@@ -28,8 +28,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 3.11 is the dev container's interpreter; 3.13 is the newest supported.
-        python: ["3.11", "3.12", "3.13"]
+        # 3.11 is the dev container's interpreter; 3.14 is the newest supported.
+        python: ["3.11", "3.12", "3.13", "3.14"]
     env:
       LLM_PROVIDER: mock
     steps:
