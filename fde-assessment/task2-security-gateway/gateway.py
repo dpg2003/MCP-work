@@ -202,6 +202,31 @@ def parse_request_body(raw: bytes) -> Any:
     return payload
 
 
+CHALLENGE = 'Bearer realm="mcp-gateway"'
+
+
+def _presents_bearer_token(header: str | None) -> bool:
+    """Whether ``header`` carries a non-empty bearer credential.
+
+    RFC 6750 section 3.1 separates the two 401 cases. A request with no
+    credentials (or a scheme this server does not use) gets a bare challenge,
+    so the client knows to authenticate. A bearer token that fails
+    verification gets ``error="invalid_token"``, so the client knows to
+    refresh or re-mint it instead of retrying the same one.
+    """
+    if not header:
+        return False
+    scheme, _, credentials = header.partition(" ")
+    return scheme.lower() == "bearer" and bool(credentials.strip())
+
+
+def www_authenticate(header: str | None) -> str:
+    """The ``WWW-Authenticate`` value for a 401 caused by ``header``."""
+    if _presents_bearer_token(header):
+        return f'{CHALLENGE}, error="invalid_token"'
+    return CHALLENGE
+
+
 def _is_notification(message: dict[str, Any]) -> bool:
     """Whether ``message`` is a JSON-RPC notification: a request with no ``id``.
 
@@ -462,8 +487,9 @@ def create_app(
         # connection, not of an individual message in a batch.
         principal: Principal | None = None
         auth_failure: str | None = None
+        auth_header = request.headers.get("authorization")
         try:
-            principal = parse_authorization_header(request.headers.get("authorization"))
+            principal = parse_authorization_header(auth_header)
         except InvalidToken as exc:
             auth_failure = str(exc)
 
@@ -516,7 +542,7 @@ def create_app(
 
         headers = {}
         if http_status == 401:
-            headers["WWW-Authenticate"] = 'Bearer realm="mcp-gateway"'
+            headers["WWW-Authenticate"] = www_authenticate(auth_header)
 
         if not forward:
             body: Any = local_responses if is_batch else (local_responses[0] if local_responses else [])

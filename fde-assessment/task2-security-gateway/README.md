@@ -139,7 +139,11 @@ token. A leaked token is therefore usable for at most a day.
 | Downstream unreachable, slow, or unparseable | `-32003` Upstream server error | 502 |
 
 Authentication (*who are you*) is an HTTP-layer failure, so it gets a 401 and a
-`WWW-Authenticate` header. Authorization (*you're known, but may not do this*)
+`WWW-Authenticate` header. Following RFC 6750, a request with no bearer token
+gets the bare challenge `Bearer realm="mcp-gateway"`, while a bearer token that
+fails verification (expired, forged, malformed) also gets
+`error="invalid_token"`, which tells the client to mint a new token rather than
+retry the same one. Authorization (*you're known, but may not do this*)
 is an application-layer failure, so it gets a normal 200 carrying a JSON-RPC
 error — which is what an MCP client is actually equipped to parse.
 

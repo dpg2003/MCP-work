@@ -683,3 +683,33 @@ async def test_an_unauthenticated_notification_is_still_refused(client, call_log
     response = await post(client, notification(), {})
     assert response.status_code == 401
     assert call_log.count == before
+
+
+# --------------------------------------------------------------------------
+# WWW-Authenticate challenge (RFC 6750 section 3)
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic dXNlcjpwYXNz"}])
+async def test_a_request_without_a_bearer_token_gets_a_bare_challenge(client, headers):
+    """No credentials, or another scheme: tell the client to authenticate, no error code."""
+    response = await post(client, call("get_weather"), headers)
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == 'Bearer realm="mcp-gateway"'
+
+
+@pytest.mark.parametrize("token", ["not-a-token", "a.b.c", "x" * 64])
+async def test_a_rejected_bearer_token_is_flagged_invalid_token(client, token):
+    """A presented token that fails verification gets error="invalid_token"."""
+    response = await post(client, call("get_weather"), bearer(token))
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == (
+        'Bearer realm="mcp-gateway", error="invalid_token"'
+    )
+
+
+async def test_an_expired_token_is_flagged_invalid_token(client):
+    """Expiry is the commonest case: the client should re-mint, not retry."""
+    expired = tokens.issue("reader@example.com", "viewer", ttl_seconds=60, secret=TEST_SECRET,
+                           issued_at=int(time.time()) - 3_600)
+    response = await post(client, call("get_weather"), bearer(expired))
+    assert response.status_code == 401
+    assert 'error="invalid_token"' in response.headers["WWW-Authenticate"]
