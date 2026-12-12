@@ -61,9 +61,20 @@ To use the real Anthropic API instead:
 ```bash
 export LLM_PROVIDER=anthropic
 export ANTHROPIC_API_KEY=sk-ant-...
-export ANTHROPIC_MODEL=claude-sonnet-5   # optional
+export ANTHROPIC_MODEL=claude-opus-5-5   # optional; this is the default
 uvicorn app:app --port 8000
 ```
+
+The request uses the beta Messages stream with **server-side refusal fallback**
+turned on (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`). If
+the model's safety classifiers decline a request, the API re-runs it on a
+fallback model chosen by refusal category, within the same call, rather than
+the stream just stopping. It is only sent for models that accept it (Claude
+Opus 5.5, Opus 5, Sonnet 5.5, and the Fable and Mythos 5.1/5.2 models). Set
+`ANTHROPIC_FALLBACKS=off` to disable it. Fallback runs are billed at the
+fallback model's rates. This path is covered by contract tests against a stub
+of the SDK surface, but not run against the live API here, because there was
+no key.
 
 ### Requiring an API key
 

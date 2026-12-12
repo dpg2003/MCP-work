@@ -120,6 +120,34 @@ DEFAULT_SCRIPT = [
 ]
 
 
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-5"
+
+# Server-side refusal fallback: if the model's safety classifiers decline a
+# request, the API re-runs it on a fallback model inside the same call, chosen
+# by refusal category ("default"), instead of the stream simply stopping. Only
+# these models accept the parameter; for any other ANTHROPIC_MODEL it is left
+# off rather than risking a 400 on every request.
+FALLBACK_BETA = "server-side-fallback-2026-07-01"
+FALLBACK_MODELS = frozenset({
+    "claude-opus-5-5", "claude-opus-5", "claude-sonnet-5-5",
+    "claude-fable-5-2", "claude-fable-5-1", "claude-mythos-5-2", "claude-mythos-5-1",
+})
+
+
+def _fallbacks_enabled_by_env() -> bool:
+    """``ANTHROPIC_FALLBACKS``: on unless set to 0/false/no/off.
+
+    Raises:
+        ValueError: The value is not a recognised boolean word.
+    """
+    raw = os.environ.get("ANTHROPIC_FALLBACKS", "").strip().lower()
+    if raw in ("", "1", "true", "yes", "on", "default"):
+        return True
+    if raw in ("0", "false", "no", "off"):
+        return False
+    raise ValueError(f"ANTHROPIC_FALLBACKS must be on/off (or true/false, 1/0), got {raw!r}")
+
+
 class AnthropicProvider:
     """Real Anthropic streaming. Requires ``ANTHROPIC_API_KEY``.
 
@@ -132,19 +160,24 @@ class AnthropicProvider:
     """
 
     def __init__(self, model: str | None = None, max_tokens: int = 1024,
-                 client_factory=None) -> None:
+                 client_factory=None, fallbacks: bool | None = None) -> None:
         """Configure the model and output budget; the client is built lazily.
 
         Args:
             model: Model id. Defaults to ``ANTHROPIC_MODEL``, then
-                ``claude-sonnet-5``.
+                ``DEFAULT_ANTHROPIC_MODEL``.
             max_tokens: Output budget for the request.
             client_factory: Zero-argument callable returning an object shaped
                 like ``anthropic.AsyncAnthropic``. Injected by the contract
                 tests; production leaves it unset.
+            fallbacks: Request server-side refusal fallback. Defaults to
+                ``ANTHROPIC_FALLBACKS`` (on), and is only ever sent for a model
+                in ``FALLBACK_MODELS``.
         """
-        self.model = model or os.environ.get("ANTHROPIC_MODEL", "claude-sonnet-5")
+        self.model = model or os.environ.get("ANTHROPIC_MODEL") or DEFAULT_ANTHROPIC_MODEL
         self.max_tokens = max_tokens
+        wanted = _fallbacks_enabled_by_env() if fallbacks is None else fallbacks
+        self.fallbacks = wanted and self.model in FALLBACK_MODELS
         self._client_factory = client_factory
         self._client = None
 
@@ -185,12 +218,16 @@ class AnthropicProvider:
                 hostname can reach the client.
         """
         client = self._get_client()
+        request: dict = {
+            "model": self.model,
+            "max_tokens": self.max_tokens,
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        if self.fallbacks:
+            request["betas"] = [FALLBACK_BETA]
+            request["fallbacks"] = "default"
         try:
-            async with client.messages.stream(
-                model=self.model,
-                max_tokens=self.max_tokens,
-                messages=[{"role": "user", "content": prompt}],
-            ) as stream:
+            async with client.beta.messages.stream(**request) as stream:
                 async for text in stream.text_stream:
                     yield text
         except UpstreamStreamError:
