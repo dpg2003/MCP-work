@@ -16,7 +16,7 @@ import asyncio
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response
 
 TOOLS = [
     {
@@ -166,10 +166,13 @@ def create_app() -> FastAPI:
         if FAILURE["mode"] == "garbage":
             return PlainTextResponse("<html>502 Bad Gateway</html>", status_code=200)
 
+        # Like a real Streamable HTTP server: a POST that produces no
+        # responses (only notifications) is acknowledged with 202, no body.
         if isinstance(payload, list):
             responses = [r for r in (_handle_one(item) for item in payload) if r is not None]
-            return JSONResponse(responses)
-        return JSONResponse(_handle_one(payload))
+            return JSONResponse(responses) if responses else Response(status_code=202)
+        response = _handle_one(payload)
+        return JSONResponse(response) if response is not None else Response(status_code=202)
 
     return app
 

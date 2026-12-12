@@ -145,6 +145,14 @@ error — which is what an MCP client is actually equipped to parse.
 
 ## Documented decisions
 
+- **Notifications are forwarded, never answered.** A JSON-RPC message without
+  an `id` (for example `notifications/initialized`, which every MCP client sends
+  after `initialize`) still needs a valid token. Once forwarded, the gateway
+  accepts the downstream's `202 Accepted` with an empty body, as MCP's
+  Streamable HTTP transport specifies, and returns `202` itself. In a batch,
+  notifications get no entry in the response. A 202 or empty body for a
+  message that *has* an `id` is still a `-32003` upstream error
+  (`invalid_response`).
 - **`tools/list` is unauthenticated.** Discovery returns static public metadata;
   refusing it breaks every client's bootstrap without protecting anything.
   Flip `REQUIRE_AUTH_FOR_LIST = True` in `gateway.py` to change this.

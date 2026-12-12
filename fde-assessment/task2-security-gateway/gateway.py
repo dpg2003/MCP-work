@@ -49,7 +49,7 @@ from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 from tokens import ADMIN_ROLE, InvalidToken, Principal, get_secret, parse_authorization_header
 
@@ -200,6 +200,16 @@ def parse_request_body(raw: bytes) -> Any:
     except UnicodeError as exc:
         raise ValueError("JSON string is not valid Unicode") from exc
     return payload
+
+
+def _is_notification(message: dict[str, Any]) -> bool:
+    """Whether ``message`` is a JSON-RPC notification: a request with no ``id``.
+
+    JSON-RPC 2.0 forbids answering notifications, and MCP's Streamable HTTP
+    transport acknowledges a POST of only notifications with HTTP 202 and an
+    empty body. ``"id": null`` is still a request, so presence is what counts.
+    """
+    return "id" not in message
 
 
 def _looks_like_request(message: Any) -> bool:
@@ -514,6 +524,11 @@ def create_app(
 
         try:
             upstream = await _forward(app, forward if is_batch else forward[0])
+            if upstream is _NO_CONTENT and not all(_is_notification(m) for m in forward):
+                # A request with an id must be answered; silence is a broken server.
+                raise _UpstreamFailure(
+                    "invalid_response", "downstream sent no body for a request that needs one"
+                )
         except _UpstreamFailure as failure:
             # One sanitized error. The upstream's own body never reaches the client.
             logger.error(
@@ -526,6 +541,13 @@ def create_app(
             ]
             body = local_responses + errors if is_batch else errors[0]
             return JSONResponse(body, status_code=502)
+
+        if upstream is _NO_CONTENT:
+            # Only notifications were forwarded and none of them gets an answer.
+            # Locally rejected messages in the same batch still do.
+            if is_batch and local_responses:
+                return JSONResponse(local_responses, status_code=200)
+            return Response(status_code=202)
 
         if is_batch:
             upstream_list = upstream if isinstance(upstream, list) else [upstream]
@@ -550,8 +572,17 @@ class _UpstreamFailure(Exception):
         self.internal_detail = internal_detail
 
 
+# Returned by ``_forward`` when the downstream acknowledged without a body.
+_NO_CONTENT = object()
+
+
 async def _forward(app: FastAPI, payload: Any) -> Any:
-    """POST ``payload`` downstream and return its decoded JSON-RPC body."""
+    """POST ``payload`` downstream and return its decoded JSON-RPC body.
+
+    Returns ``_NO_CONTENT`` for a 202/204 or an empty (or ``null``) body, which
+    is how an MCP server acknowledges notifications. The caller decides
+    whether that is acceptable for what it forwarded.
+    """
     client: httpx.AsyncClient = app.state.client
     try:
         response = await client.post(
@@ -571,10 +602,14 @@ async def _forward(app: FastAPI, payload: Any) -> Any:
         raise _UpstreamFailure(
             "bad_status", f"downstream returned {response.status_code}: {response.text[:500]!r}"
         )
+    if response.status_code in (202, 204) or not response.content.strip():
+        return _NO_CONTENT
     try:
         body = response.json()
     except ValueError as exc:
         raise _UpstreamFailure("invalid_response", f"undecodable body: {response.text[:200]!r}") from exc
+    if body is None:
+        return _NO_CONTENT
     return sanitize_upstream_body(body)
 
 
