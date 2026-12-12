@@ -18,14 +18,14 @@ from conftest import AMEX, EMAIL, MASTERCARD, SSN, VISA, VISA_SPACED
 from redactor import CARD, DEFAULT_MAX_HOLD, PARTIAL, _partial_prefix_start
 
 # The original, backtracking form. Kept here as the oracle only. Invisible
-# characters may follow any digit or separator, or stand alone at the end.
+# characters may follow any character of a match, or stand alone at the end.
 _SEP = r"[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]"
 _INVISIBLE = r"[\u00ad\u200b\u200c\u200d\u2060\ufeff]"
 _DIGIT = rf"(?:\d{_INVISIBLE}*)"
 _SEPARATOR = rf"(?:{_SEP}{_INVISIBLE}*)"
 REFERENCE = re.compile(
     r"(?:"
-    r"[A-Za-z0-9._%+\-]+(?:@[A-Za-z0-9.\-]*)?"
+    rf"(?:[A-Za-z0-9._%+\-]{_INVISIBLE}*)+(?:@{_INVISIBLE}*(?:[A-Za-z0-9.\-]{_INVISIBLE}*)*)?"
     rf"|{_INVISIBLE}*{_DIGIT}{{1,3}}(?:{_SEPARATOR}{_DIGIT}{{0,2}}(?:{_SEPARATOR}{_DIGIT}{{0,4}})?)?"
     rf"|{_INVISIBLE}*{_DIGIT}(?:{_SEPARATOR}?{_DIGIT})*{_SEPARATOR}?"
     rf"|{_INVISIBLE}+"

@@ -93,9 +93,10 @@ SSN_MINUS = SSN.replace("-", "\u2212")
 # Invisible characters between digits: zero-width space, word joiner.
 VISA_ZERO_WIDTH = VISA_SPACED[:1] + "\u200b" + VISA_SPACED[1:]
 SSN_WORD_JOINER = SSN.replace("-", "\u2060-")
+EMAIL_ZERO_WIDTH = EMAIL[:2] + "\u200b" + EMAIL[2:]
 
 ALL_SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX, VISA_NBSP, SSN_NARROW_NBSP, AMEX_NB_HYPHEN,
-               VISA_EN_DASH, SSN_MINUS, VISA_ZERO_WIDTH, SSN_WORD_JOINER]
+               VISA_EN_DASH, SSN_MINUS, VISA_ZERO_WIDTH, SSN_WORD_JOINER, EMAIL_ZERO_WIDTH]
 
 # Every interior split point of every secret, generated per-secret so the
 # parametrization covers each one exactly to its own length -- no skipped
@@ -555,6 +556,21 @@ def test_invisible_characters_do_not_create_word_boundaries(text):
     """An invisible character neither separates a number from a word nor splits a digit group."""
     assert redact_complete(text) == text
     assert stream_through(list(text)) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["mail jo\u200bhn.doe@example.com ok", "mail john.doe\u200d@example.com ok",
+     "mail john.doe@\u200bexample.com ok", "mail john.doe@exa\u2060mple.com ok",
+     "mail john.doe@example.\ufeffcom ok", "mail john.doe@example.c\u00adom ok"],
+    ids=["local-part", "before-at", "after-at", "domain-label", "after-dot", "tld"],
+)
+def test_invisible_characters_inside_an_email_are_seen_through(text):
+    """An invisible character anywhere in an address does not leave part of it behind."""
+    redacted = redact_complete(text)
+    assert redacted == f"mail {REPLACEMENT} ok"
+    assert stream_through(list(text)) == redacted
+    assert stream_through(split_every(text, 3)) == redacted
 
 
 def test_invisible_characters_without_pii_pass_through_unchanged():

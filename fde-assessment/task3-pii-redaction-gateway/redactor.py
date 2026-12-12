@@ -76,7 +76,7 @@ DEFAULT_MAX_HOLD = 256
 
 # Email: requires a dot-separated TLD of 2-63 letters, so "user@localhost"
 # and "@mentions" do not match.
-EMAIL = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,63}"
+_EMAIL_PLAIN = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?)*\.[A-Za-z]{2,63}"
 
 # Group separator for SSNs and cards: a space or hyphen, plus the typographic
 # forms a model or a word processor emits for "keep this number on one line" --
@@ -110,6 +110,25 @@ _SEP_UNIT = rf"(?:{SEP}{IGNORABLE}*)"
 # invisible characters both are exactly ``\b`` next to a digit.
 _NUMBER_START = rf"(?<![\w\u00ad\u200b\u200c\u200d\u2060\ufeff]){IGNORABLE}*"
 _NUMBER_END = rf"(?!{IGNORABLE}*\w)"
+
+
+def _then_invisibles(unit: str) -> str:
+    """``unit`` followed by any run of invisible characters, as one group."""
+    return rf"(?:{unit}{IGNORABLE}*)"
+
+
+# Email: the address above, with any run of invisible characters allowed after
+# each of its characters, so "jo\u200bhn@example.com" is one address rather
+# than "jo\u200b" followed by "hn@example.com". There are no boundaries to
+# adjust: the email pattern never had any. On text with no invisible character
+# this matches exactly what _EMAIL_PLAIN does.
+_LOCAL_UNIT = _then_invisibles(r"[A-Za-z0-9._%+\-]")
+_ALNUM_UNIT = _then_invisibles(r"[A-Za-z0-9]")
+_LDH_UNIT = _then_invisibles(r"[A-Za-z0-9\-]")
+_DOT_UNIT = _then_invisibles(r"\.")
+_ALPHA_UNIT = _then_invisibles(r"[A-Za-z]")
+_LABEL = rf"{_ALNUM_UNIT}(?:{_LDH_UNIT}*{_ALNUM_UNIT})?"
+EMAIL = rf"{_LOCAL_UNIT}+@{IGNORABLE}*{_LABEL}(?:{_DOT_UNIT}{_LABEL})*{_DOT_UNIT}{_ALPHA_UNIT}{{2,63}}"
 
 # SSN: the 3-2-4 grouping with an explicit separator. A bare 9-digit run is NOT
 # matched -- that is a product code, an order number, or a phone number far more
@@ -185,7 +204,8 @@ PATTERN = re.compile(
 )
 _PATTERN_EMAIL_ONLY = re.compile(rf"(?P<email>{EMAIL})")
 _PATTERN_NUMERIC_ONLY = re.compile(rf"(?P<ssn>{SSN})|(?P<card>{CARD})")
-_PATTERN_PLAIN = re.compile(rf"(?P<email>{EMAIL})|(?P<ssn>{_SSN_PLAIN})|(?P<card>{_CARD_PLAIN})")
+_PATTERN_PLAIN = re.compile(rf"(?P<email>{_EMAIL_PLAIN})|(?P<ssn>{_SSN_PLAIN})|(?P<card>{_CARD_PLAIN})")
+_PATTERN_EMAIL_PLAIN = re.compile(rf"(?P<email>{_EMAIL_PLAIN})")
 _PATTERN_NUMERIC_PLAIN = re.compile(rf"(?P<ssn>{_SSN_PLAIN})|(?P<card>{_CARD_PLAIN})")
 
 # Cheap content probes. ``str.find`` and a single-character scan are linear with
@@ -202,13 +222,16 @@ def _pattern_for(text: str) -> re.Pattern[str] | None:
     is identical to :data:`PATTERN`'s, because the alternatives it omits cannot
     match text that lacks their mandatory characters. The digit probe is
     ``\\d``, the same class the patterns use, so this holds for non-ASCII
-    digits too. The plain numeric patterns are chosen only for text with no
-    invisible character, on which they match exactly what the full ones do.
+    digits too. The plain patterns are chosen only for text with no invisible
+    character, on which they match exactly what the full ones do.
     """
     has_at = "@" in text
-    if _HAS_DIGIT(text) is None:
-        return _PATTERN_EMAIL_ONLY if has_at else None
+    has_digit = _HAS_DIGIT(text) is not None
+    if not has_at and not has_digit:
+        return None
     plain = _HAS_IGNORABLE(text) is None
+    if not has_digit:
+        return _PATTERN_EMAIL_PLAIN if plain else _PATTERN_EMAIL_ONLY
     if has_at:
         return _PATTERN_PLAIN if plain else PATTERN
     return _PATTERN_NUMERIC_PLAIN if plain else _PATTERN_NUMERIC_ONLY
@@ -229,8 +252,8 @@ def _pattern_for(text: str) -> re.Pattern[str] | None:
 # randomised inputs in tests/test_partial_equivalence.py. Measured: 38.6us ->
 # 17.1us per search on a representative buffer.
 #
-# Invisible characters ride along with the digit or separator before them, as
-# in the full patterns; the possessive forms of those units are used so that a
+# Invisible characters ride along with the character before them, as in the
+# full patterns; the possessive forms of those units are used so that a
 # trailing run of them cannot be split. A buffer ending in invisibles alone is
 # held too, because the number they may precede has not arrived yet.
 _I = IGNORABLE
@@ -238,7 +261,7 @@ _PD = rf"(?:\d{_I}*+)"
 _PS = rf"(?:{SEP}{_I}*+)"
 PARTIAL = re.compile(
     r"(?:"
-    r"[A-Za-z0-9._%+\-]++(?:@[A-Za-z0-9.\-]*+)?"    # email: local part, maybe @domain-so-far
+    rf"(?:[A-Za-z0-9._%+\-]{_I}*+)++(?:@{_I}*+(?:[A-Za-z0-9.\-]{_I}*+)*+)?"  # email: local, maybe @domain
     rf"|{_I}*+{_PD}{{1,3}}+(?:{_PS}{_PD}{{0,2}}+(?:{_PS}{_PD}{{0,4}}+)?)?"  # ssn: 3-2-4 built up
     rf"|{_I}*+{_PD}(?:{_PS}?{_PD})*+{_PS}?+"                # card: digit run, maybe trailing separator
     rf"|{_I}++"                                             # invisibles that may precede a number
