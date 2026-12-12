@@ -20,20 +20,23 @@ tests fail, which is the point: they are a contract, not a mock of our own code.
 from __future__ import annotations
 
 import asyncio
+import types
 
+import httpx
 import pytest
 
-from app import ERROR_SENTINEL, redacted_stream
+from app import ERROR_SENTINEL, create_app, redacted_stream
 from conftest import EMAIL, SSN, VISA_SPACED
-from providers import AnthropicProvider, UpstreamStreamError
+from providers import AnthropicProvider, ProviderRefused, UpstreamStreamError
 from redactor import REPLACEMENT
 
 
 class StubStream:
     """Async context manager shaped like the SDK's ``MessageStream``."""
 
-    def __init__(self, deltas, raise_at=None, error=None):
+    def __init__(self, deltas, raise_at=None, error=None, stop_reason="end_turn"):
         """Script the deltas, optionally failing partway through."""
+        self.stop_reason = stop_reason
         self._deltas = list(deltas)
         self._raise_at = raise_at
         self._error = error or RuntimeError("upstream exploded")
@@ -49,6 +52,10 @@ class StubStream:
         """Record that the context was closed; never swallow an exception."""
         self.exited = True
         return False
+
+    async def get_final_message(self):
+        """The accumulated message, as the SDK's helper returns it."""
+        return types.SimpleNamespace(stop_reason=self.stop_reason)
 
     @property
     def text_stream(self):
@@ -312,3 +319,59 @@ def test_an_empty_model_variable_means_the_default(monkeypatch):
     """``ANTHROPIC_MODEL=`` must not send an empty model id."""
     monkeypatch.setenv("ANTHROPIC_MODEL", "")
     assert AnthropicProvider().model == "claude-opus-5-5"
+
+
+# --------------------------------------------------------------------------
+# Refusals (stop_reason == "refusal")
+# --------------------------------------------------------------------------
+async def test_a_refusal_with_no_text_raises_provider_refused():
+    """A decline arrives as a normal end of stream; it must not look like an empty answer."""
+    provider, _ = provider_for([], stop_reason="refusal")
+    with pytest.raises(ProviderRefused):
+        [chunk async for chunk in provider.stream("p")]
+
+
+async def test_a_refusal_after_some_text_yields_it_then_raises():
+    """Text that did arrive is still delivered before the refusal is reported."""
+    provider, _ = provider_for(["I can help with part ", "of that"], stop_reason="refusal")
+    received = []
+    with pytest.raises(ProviderRefused):
+        async for chunk in provider.stream("p"):
+            received.append(chunk)
+    assert received == ["I can help with part ", "of that"]
+
+
+async def test_a_normal_end_of_turn_is_not_a_refusal():
+    """Only the refusal stop reason counts."""
+    for stop_reason in ("end_turn", "max_tokens", "stop_sequence"):
+        provider, _ = provider_for(["fine"], stop_reason=stop_reason)
+        assert [chunk async for chunk in provider.stream("p")] == ["fine"]
+
+
+def _gateway(provider):
+    """An in-process client for a gateway serving ``provider``."""
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=create_app(provider=provider, api_key="")),
+        base_url="http://gateway.test",
+    )
+
+
+async def test_a_refusal_before_any_text_is_a_422_not_a_502():
+    """A content decision is not an outage: no 502, no retry hint, a distinct type."""
+    provider, _ = provider_for([], stop_reason="refusal")
+    async with _gateway(provider) as client:
+        response = await client.post("/v1/generate", json={"prompt": "p"})
+    assert response.status_code == 422
+    body = response.json()["error"]
+    assert body["type"] == "request_refused"
+    assert body["request_id"] == response.headers["X-Request-Id"]
+
+
+async def test_a_refusal_mid_stream_ends_with_the_error_sentinel_and_masks_held_pii():
+    """Once streaming has begun the status is committed; the sentinel marks the cut."""
+    provider, _ = provider_for(["Contact: jane.doe@exa"], stop_reason="refusal")
+    async with _gateway(provider) as client:
+        response = await client.post("/v1/generate", json={"prompt": "p"})
+    assert response.status_code == 200
+    assert response.text.endswith(ERROR_SENTINEL)
+    assert "@" not in response.text and "jane.doe" not in response.text

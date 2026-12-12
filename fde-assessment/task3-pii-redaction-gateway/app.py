@@ -32,7 +32,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from providers import UpstreamStreamError, provider_from_env
+from providers import ProviderRefused, UpstreamStreamError, provider_from_env
 from redactor import DEFAULT_MAX_HOLD, StreamRedactor
 
 logger = logging.getLogger("fde.pii_gateway")
@@ -249,6 +249,22 @@ def create_app(provider=None, max_hold: int = DEFAULT_MAX_HOLD,
                 head.append(await anext(source))
             except StopAsyncIteration:
                 pass  # an empty response is still a successful one
+        except ProviderRefused:
+            # Declined before any text: a decision about this prompt, not an
+            # outage, so not a 502 (which would page whoever watches upstream
+            # health) and not worth a retry.
+            logger.warning("request_id=%s provider declined the request", request_id)
+            return JSONResponse(
+                {
+                    "error": {
+                        "type": "request_refused",
+                        "message": "The model declined this request",
+                        "request_id": request_id,
+                    }
+                },
+                status_code=422,
+                headers={REQUEST_ID_HEADER: request_id},
+            )
         except Exception as exc:  # noqa: BLE001 - logged here, sanitized below
             # Failed before any bytes were sent, so a real status code is still
             # available. Only the exception type is logged for unexpected

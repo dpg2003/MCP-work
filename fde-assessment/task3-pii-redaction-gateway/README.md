@@ -233,6 +233,15 @@ for a generator, so in production that path returned a 200 holding nothing but
 the sentinel.) Waiting for the first chunk does not delay the first byte: the
 response had nothing to send before that chunk anyway.
 
+A **refusal** (`stop_reason: "refusal"`, meaning the model, and any fallback
+model, declined) is reported separately because it is a decision about the
+prompt, not an outage. Before any text it gets `422` with error type
+`request_refused` rather than a `502`. After text has started it ends the
+stream with the same sentinel as any other mid-stream failure, with held-back
+PII masked. Neither case passes the API's refusal category or explanation to
+the client. Before this, a refusal looked like a normal, possibly empty,
+answer.
+
 ## Performance
 
 The redactor was profiled, not guessed at. `find_matches` was 94% of stream

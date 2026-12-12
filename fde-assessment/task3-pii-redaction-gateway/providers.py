@@ -29,6 +29,15 @@ class UpstreamStreamError(Exception):
     """The upstream stream failed or produced something undecodable."""
 
 
+class ProviderRefused(UpstreamStreamError):
+    """The model declined the request (``stop_reason == "refusal"``).
+
+    A policy decision about the content, not an outage, so the gateway reports
+    it differently. Only the fact of the refusal is kept: the API's category
+    and explanation are not passed through to the client.
+    """
+
+
 @dataclass
 class MockProvider:
     """Scripted stream. The chunk boundaries are the whole point of the tests."""
@@ -230,6 +239,13 @@ class AnthropicProvider:
             async with client.beta.messages.stream(**request) as stream:
                 async for text in stream.text_stream:
                     yield text
+                final = await stream.get_final_message()
+            # A refusal arrives as a normal end of stream (HTTP 200), so without
+            # this check the client got an empty or cut-off answer with no sign
+            # that the model had declined. With fallback on, this means every
+            # model in the chain declined.
+            if getattr(final, "stop_reason", None) == "refusal":
+                raise ProviderRefused("model declined the request")
         except UpstreamStreamError:
             raise
         except Exception as exc:
