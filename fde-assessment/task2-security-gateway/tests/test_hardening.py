@@ -352,3 +352,27 @@ def test_the_switch_is_read_from_the_environment_at_load(raw, expected_rc):
     assert result.returncode == expected_rc, result.stderr
     if expected_rc:
         assert "GATEWAY_REQUIRE_AUTH_FOR_LIST" in result.stderr
+
+
+# --------------------------------------------------------------------------
+# Key rotation through the gateway
+# --------------------------------------------------------------------------
+async def test_the_gateway_accepts_a_previous_secret_token_during_rotation(
+    monkeypatch, client, call_log
+):
+    """A rollover does not log every client out: old tokens work until expiry."""
+    old_secret = "previous-gateway-secret-at-least-32-bytes"
+    old_token = tokens.issue("reader@example.com", "viewer", secret=old_secret.encode())
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", old_secret)
+    response = await client.post("/mcp", json=call("get_weather"), headers=bearer(old_token))
+    assert response.status_code == 200
+    assert call_log.tool_calls[-1] == "get_weather"
+
+
+async def test_the_gateway_refuses_to_start_with_a_short_previous_secret(monkeypatch, downstream_app):
+    """Startup checks the previous secret too, so a bad rollover config fails loudly."""
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", "too-short")
+    app = gateway.create_app(downstream_url=DOWNSTREAM_URL)
+    with pytest.raises(tokens.SecretNotConfigured, match="GATEWAY_TOKEN_SECRET_PREVIOUS"):
+        async with app.router.lifespan_context(app):
+            pass

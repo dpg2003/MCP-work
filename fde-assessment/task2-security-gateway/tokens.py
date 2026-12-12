@@ -59,6 +59,11 @@ MAX_TOKEN_LENGTH = 4096
 # repo is public, so anyone could forge an admin token against a gateway that
 # silently used it. 32 bytes matches the HMAC-SHA256 output size.
 SECRET_ENV_VAR = "GATEWAY_TOKEN_SECRET"
+
+# Key rotation: during a rollover, tokens signed with the outgoing secret stay
+# valid until they expire, while every new token is signed with the new one.
+# Verification-only; nothing is ever signed with it.
+PREVIOUS_SECRET_ENV_VAR = "GATEWAY_TOKEN_SECRET_PREVIOUS"
 MIN_SECRET_BYTES = 32
 
 
@@ -109,6 +114,37 @@ def get_secret() -> bytes:
             "python -c 'import secrets; print(secrets.token_urlsafe(32))'"
         )
     return secret
+
+
+def get_previous_secret() -> bytes | None:
+    """The outgoing secret from ``GATEWAY_TOKEN_SECRET_PREVIOUS``, or ``None``.
+
+    Held to the same minimum as the current secret: a short one would let a
+    forger brute-force the "old" key and have their tokens accepted.
+
+    Raises:
+        SecretNotConfigured: The variable is set but shorter than
+            ``MIN_SECRET_BYTES``. The message never includes the value.
+    """
+    raw = os.environ.get(PREVIOUS_SECRET_ENV_VAR, "")
+    if not raw:
+        return None
+    previous = raw.encode("utf-8")
+    if len(previous) < MIN_SECRET_BYTES:
+        raise SecretNotConfigured(
+            f"{PREVIOUS_SECRET_ENV_VAR} is set but shorter than {MIN_SECRET_BYTES} bytes "
+            "(UTF-8); unset it or give it the full previous secret"
+        )
+    return previous
+
+
+def verification_secrets() -> list[bytes]:
+    """Every key a token may be signed with: current first, then the previous one."""
+    keys = [get_secret()]
+    previous = get_previous_secret()
+    if previous is not None and previous != keys[0]:
+        keys.append(previous)
+    return keys
 
 
 def _resolve_secret(secret: bytes | None) -> bytes:
@@ -183,9 +219,16 @@ def verify(token: str, secret: bytes | None = None, now: float | None = None) ->
         raise InvalidToken("malformed token structure")
     payload_segment, signature = parts
 
-    expected = _sign(payload_segment, _resolve_secret(secret))
+    # An explicit secret is the only key; otherwise the environment's current
+    # secret and, during a rotation, the previous one.
+    keys = [_resolve_secret(secret)] if secret is not None else verification_secrets()
     # Constant-time: a byte-by-byte compare leaks the signature one byte at a time.
-    if not hmac.compare_digest(expected, signature):
+    # Every key is compared, so which one matched is not visible in the timing.
+    matched = False
+    for key in keys:
+        if hmac.compare_digest(_sign(payload_segment, key), signature):
+            matched = True
+    if not matched:
         raise InvalidToken("signature mismatch")
 
     try:

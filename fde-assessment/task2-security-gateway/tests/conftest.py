@@ -49,6 +49,7 @@ def set_secret(monkeypatch, value: str | None) -> None:
 def _pin_secret(monkeypatch):
     """Pin a valid signing secret; there is no default to fall back to."""
     monkeypatch.setenv("GATEWAY_TOKEN_SECRET", TEST_SECRET.decode())
+    monkeypatch.delenv("GATEWAY_TOKEN_SECRET_PREVIOUS", raising=False)
 
 
 @pytest.fixture

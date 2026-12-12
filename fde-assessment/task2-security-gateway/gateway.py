@@ -52,7 +52,13 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
-from tokens import ADMIN_ROLE, InvalidToken, Principal, get_secret, parse_authorization_header
+from tokens import (
+    ADMIN_ROLE,
+    InvalidToken,
+    Principal,
+    parse_authorization_header,
+    verification_secrets,
+)
 
 logger = logging.getLogger("fde.gateway")
 
@@ -435,9 +441,10 @@ def create_app(
         uvicorn exit instead of serving, without breaking a plain import.
 
         Raises:
-            SecretNotConfigured: ``GATEWAY_TOKEN_SECRET`` is missing or too short.
+            SecretNotConfigured: ``GATEWAY_TOKEN_SECRET`` is missing or too short,
+                or ``GATEWAY_TOKEN_SECRET_PREVIOUS`` is set but too short.
         """
-        get_secret()
+        verification_secrets()
         if app.state.client is None:
             app.state.client = httpx.AsyncClient(
                 timeout=app.state.timeout_seconds,

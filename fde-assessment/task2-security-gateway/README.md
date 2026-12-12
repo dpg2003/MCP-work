@@ -118,6 +118,17 @@ is dead *at* `exp`). There is no revocation list, so lifetime is capped too:
 future, even when the signature is valid; `issue()` refuses to mint such a
 token. A leaked token is therefore usable for at most a day.
 
+### Rotating the signing secret
+
+Set the new value as `GATEWAY_TOKEN_SECRET` and the outgoing one as
+`GATEWAY_TOKEN_SECRET_PREVIOUS`, then restart. New tokens are signed only with
+the new secret, but tokens signed with either secret verify, so no client is
+logged out mid-rollover. After `MAX_TTL_SECONDS` (24 h) every old token has
+expired, and you can unset `GATEWAY_TOKEN_SECRET_PREVIOUS`. The previous secret
+needs at least 32 bytes too, and the gateway refuses to start if it is shorter.
+To cut off old tokens *immediately* after a leak, rotate without setting the
+previous secret.
+
 ## Policy
 
 | Method | Auth |
