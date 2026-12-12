@@ -1,0 +1,28 @@
+# Dependency update pull requests.
+#
+# Every requirement is pinned, so a fixed release reaches this repo only when
+# someone bumps the pin. The CI audit job reports known vulnerabilities but
+# opens nothing; this opens the bump. Each service's requirements.txt is listed
+# below -- tools/check_configs.py fails if a service is missing or a listed
+# directory has no requirements.txt -- and the workflow's actions are kept
+# current the same way.
+version: 2
+updates:
+  - package-ecosystem: pip
+    directories:
+      - /fde-assessment/task1-mcp-server
+      - /fde-assessment/task2-security-gateway
+      - /fde-assessment/task3-pii-redaction-gateway
+      - /fde-assessment/task4-rate-limit-router
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Minor and patch bumps arrive together; a major version gets its own PR.
+      pip-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly

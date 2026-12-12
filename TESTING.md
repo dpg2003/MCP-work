@@ -215,6 +215,11 @@ python3 -m venv /tmp/audit && /tmp/audit/bin/pip install -q pip-audit
 for r in fde-assessment/*/requirements.txt; do /tmp/audit/bin/pip-audit -r "$r"; done
 ```
 
+Dependabot (`.github/dependabot.yml`) opens the bumps: weekly, minor and patch
+releases grouped into one pull request, majors one at a time, plus updates to
+the workflow's actions. `tools/check_configs.py` fails if a service's
+requirements file is missing from its list.
+
 Last run: no known vulnerabilities in any of the four requirement files, after
 `mcp` was moved from 2.1.1 to 2.2.0 (2.1.1 had five advisories, in the HTTP/SSE
 transports, OAuth and bearer-auth helpers and client-side schema validation;
