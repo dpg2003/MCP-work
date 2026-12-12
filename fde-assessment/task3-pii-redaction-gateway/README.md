@@ -185,8 +185,12 @@ reviews the transcript — but redacting the answer the user asked for. So:
 - **Separators** (SSNs and cards) are a space or hyphen, or the typographic
   forms used to keep a number on one line: no-break space (U+00A0), narrow
   no-break space (U+202F), thin space (U+2009) and non-breaking hyphen
-  (U+2011). `4111 1111 1111 1111` written with no-break spaces is caught.
-  Dots, slashes and en dashes are not separators.
+  (U+2011). So are the dashes typesetting and autocorrect substitute for a
+  typed hyphen: hyphen (U+2010), figure dash (U+2012), en dash (U+2013) and
+  minus sign (U+2212). `4111 1111 1111 1111` written with no-break spaces, or
+  `123–45–6789` with en dashes, is caught. A two-ended range such as
+  `1990–2020` is not a card or SSN shape and is left alone. Dots, slashes and
+  em dashes are not separators.
 - **Emails** require a dot-separated TLD of 2–63 letters, so `user@localhost`
   and `@mentions` do not match.
 

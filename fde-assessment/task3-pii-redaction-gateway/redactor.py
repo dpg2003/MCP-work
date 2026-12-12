@@ -80,10 +80,15 @@ EMAIL = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za
 # Group separator for SSNs and cards: a space or hyphen, plus the typographic
 # forms a model or a word processor emits for "keep this number on one line" --
 # no-break space U+00A0, narrow no-break space U+202F, thin space U+2009 and
-# non-breaking hyphen U+2011. Without them "4111\u00a01111\u00a01111\u00a01111"
-# reads as four short digit runs and is never redacted. Dots, slashes and
-# en dashes are still not separators (IP addresses, dates, ranges).
-SEP = r"[ \-\u00a0\u2009\u2011\u202f]"
+# non-breaking hyphen U+2011 -- and the dashes that typesetting and autocorrect
+# put where a hyphen was typed: hyphen U+2010, figure dash U+2012 (the dash
+# meant for digit groups), en dash U+2013 and minus sign U+2212. Without them
+# "4111\u00a01111\u00a01111\u00a01111" or "123\u201345\u20136789" reads as
+# short digit runs and is never redacted. An en dash also writes ranges, but a
+# range has two ends ("1990\u20132020") and never the 3-2-4 or 4-4-4-x shapes
+# below, and a card must still pass Luhn. Dots, slashes and em dashes are still
+# not separators (IP addresses, dates, prose).
+SEP = r"[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]"
 
 # SSN: the 3-2-4 grouping with an explicit separator. A bare 9-digit run is NOT
 # matched -- that is a product code, an order number, or a phone number far more
@@ -92,7 +97,7 @@ SSN = rf"\b\d{{3}}(?P<ssn_sep>{SEP})\d{{2}}(?P=ssn_sep)\d{{4}}\b"
 
 # Card: 13-19 digits in a real PAN layout, then a Luhn check (see _passes_luhn).
 # Either unseparated, or grouped 4-4-4-4-x (17-19 digits), 4-4-4-x (13-19) or
-# 4-6-x (Amex/Diners), each separator a single space or hyphen. Separators may
+# 4-6-x (Amex/Diners), each separator a single SEP character. Separators may
 # differ between groups ("4111 1111-1111 1111"): only the group sizes matter.
 # Fixing the group sizes is what stops a card absorbing a neighbouring expiry,
 # CVV or quantity ("4111 1111 1111 1111 12/28"): the combined digits fail Luhn,
