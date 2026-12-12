@@ -140,7 +140,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-227 tests. The window-eviction tests use an injectable clock rather than
+257 tests. The window-eviction tests use an injectable clock rather than
 `sleep(60)`. The timeout tests run against a real uvicorn server on a real
 socket — httpx's `ASGITransport` awaits the app directly, so there is no socket
 for a read timeout to fire on, and a timeout test through it would prove

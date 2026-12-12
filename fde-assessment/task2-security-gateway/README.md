@@ -85,7 +85,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-171 tests. The gateway's httpx client is injectable, so the suite mounts the
+263 tests. The gateway's httpx client is injectable, so the suite mounts the
 downstream FastAPI app straight onto an `ASGITransport` — no ports bound, fully
 deterministic, and the downstream call log stays inspectable, which is how
 *"the downstream server was never called"* is asserted rather than assumed.

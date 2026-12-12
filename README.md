@@ -34,18 +34,18 @@ project makes that project's pytest exit with code 5 (no tests ran), which
 `run_tests.sh` reports as a failure: `./run_tests.sh -k redact` runs Task 3's
 matching tests and then prints `FAILED:` for the other three projects.
 
-A full run takes about a minute and a half (measured: ~91 s). Output:
+A full run takes about a minute (measured: 56 s on four cores). Output:
 
 ```
 ===== documentation coverage =====
-source           256/ 256 (100.0%)  [enforced]
-test support     162/ 162 (100.0%)  [enforced]
-test functions   452/ 452 (100.0%)  [enforced]
+source           280/ 280 (100.0%)  [enforced]
+test support     186/ 186 (100.0%)  [enforced]
+test functions   531/ 531 (100.0%)  [enforced]
 
 documentation check passed
-source            52/  52 (100.0%)  [enforced]
-test support       3/   3 (100.0%)  [enforced]
-test functions    10/  10 (100.0%)  [enforced]
+source            53/  53 (100.0%)  [enforced]
+test support       6/   6 (100.0%)  [enforced]
+test functions    17/  17 (100.0%)  [enforced]
 
 documentation check passed
 source            12/  12 (100.0%)  [enforced]
@@ -57,45 +57,50 @@ documentation check passed
 ===== editor / MCP configuration =====
 configuration check passed (7 configs, all paths resolve)
 
-===== tooling (matrix runner bookkeeping) =====
-.................                                                        [100%]
-17 passed in 0.11s
+===== tooling (matrix runner, config checker) =====
+........................                                                 [100%]
+24 passed in 0.15s
 
 ===== task1-mcp-server =====
-..............................................................           [100%]
-62 passed in 47.20s
+........................................................................ [ 98%]
+.                                                                        [100%]
+73 passed in 23.30s
 
 ===== task2-security-gateway =====
-........................................................................ [ 42%]
-........................................................................ [ 84%]
-...........................                                              [100%]
-171 passed in 0.73s
+........................................................................ [ 27%]
+........................................................................ [ 54%]
+........................................................................ [ 82%]
+...............................................                          [100%]
+263 passed in 3.77s
 
 ===== task3-pii-redaction-gateway =====
-........................................................................ [ 15%]
-........................................................................ [ 31%]
-........................................................................ [ 47%]
-........................................................................ [ 63%]
-........................................................................ [ 79%]
-........................................................................ [ 95%]
-...................                                                      [100%]
-451 passed in 5.20s
+........................................................................ [ 12%]
+........................................................................ [ 24%]
+........................................................................ [ 37%]
+........................................................................ [ 49%]
+........................................................................ [ 62%]
+........................................................................ [ 74%]
+........................................................................ [ 87%]
+........................................................................ [ 99%]
+.                                                                        [100%]
+577 passed in 6.68s
 
 ===== task4-rate-limit-router =====
-........................................................................ [ 31%]
-........................................................................ [ 63%]
-........................................................................ [ 95%]
-...........                                                              [100%]
-227 passed in 35.10s
+........................................................................ [ 28%]
+........................................................................ [ 56%]
+........................................................................ [ 84%]
+.........................................                                [100%]
+257 passed in 19.88s
 
 ===== summary =====
 all suites passed
 ```
 
 The three documentation blocks cover `fde-assessment/`, `tools/` and `bench/`,
-in that order. The tooling block tests the matrix runner's own bookkeeping.
+in that order. The tooling block tests the matrix runner's own bookkeeping and
+the configuration checker.
 
-**911 service tests** (62 + 171 + 451 + 227), plus 17 tooling tests. The tests need no network access and no
+**1,170 service tests** (73 + 263 + 577 + 257), plus 24 tooling tests. The tests need no network access and no
 API key; only `./setup.sh` downloads anything.
 
 Separately, [`ASSESSMENT_RESULTS.md`](ASSESSMENT_RESULTS.md) is the assessment
@@ -421,9 +426,10 @@ the redaction patterns (with an independent Luhn implementation, so oracle and
 subject share no code; 2,000 of them mix in non-ASCII digits such as Arabic-Indic
 and fullwidth),
 **25,000+** for the possessive hold-back scan, and **500** randomised batches for
-admission. With the redaction content gate reverted, 7 of the 11 tests in
-`test_performance_properties.py` failed in a measured run, including 8x the
-input costing 58–68x the time against a 20x ceiling.
+admission. With the redaction content gate reverted, 8 of the 12 tests in
+`test_performance_properties.py` failed in a measured run; an earlier run of the
+same experiment measured 8x the input costing 58–68x the time against a 20x
+ceiling.
 
 ### Editor and MCP configuration
 

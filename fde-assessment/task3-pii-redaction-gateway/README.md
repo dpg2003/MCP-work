@@ -103,7 +103,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-451 tests, no network and no API key required.
+577 tests, no network and no API key required.
 
 ## How the sliding buffer works
 
@@ -328,10 +328,12 @@ an independent Luhn implementation in the oracle so the two share no code path.
 `tests/test_performance_properties.py` guards the algorithmic behaviour without
 depending on absolute timings (throughput numbers belong in `bench/`, where a
 noisy CI box cannot fail a build). With the content gate reverted
-(`_pattern_for` always returning the full alternation), 7 of its 11 tests
-failed in a measured run: both mechanism checks; the four linear-scaling checks
-on runs the email pattern can absorb, where 8× the input cost 58–68× the time
-against a 20× ceiling; and the 50,000-digit budget, at 2.64 s against 2.0 s.
+(`_pattern_for` always returning the full alternation), 8 of its 12 tests
+failed in a measured run: the three mechanism checks (narrowing, invisible
+characters, prose skipping the scan), the four linear-scaling checks on runs the
+email pattern can absorb, and the 50,000-digit budget. An earlier run of the
+same experiment, with 11 tests, measured 8× the input costing 58–68× the time
+against a 20× ceiling, and the 50,000-digit scan at 2.64 s against 2.0 s.
 That last margin is the machine-dependent one.
 
 ## Observability
