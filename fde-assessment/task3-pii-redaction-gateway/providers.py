@@ -18,8 +18,9 @@ import asyncio
 import json
 import os
 import logging
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import Any
 
 
 logger = logging.getLogger("fde.providers")
@@ -169,7 +170,8 @@ class AnthropicProvider:
     """
 
     def __init__(self, model: str | None = None, max_tokens: int = 1024,
-                 client_factory=None, fallbacks: bool | None = None) -> None:
+                 client_factory: Callable[[], Any] | None = None,
+                 fallbacks: bool | None = None) -> None:
         """Configure the model and output budget; the client is built lazily.
 
         Args:
@@ -188,9 +190,10 @@ class AnthropicProvider:
         wanted = _fallbacks_enabled_by_env() if fallbacks is None else fallbacks
         self.fallbacks = wanted and self.model in FALLBACK_MODELS
         self._client_factory = client_factory
-        self._client = None
+        # anthropic.AsyncAnthropic, or a test double shaped like it.
+        self._client: Any = None
 
-    def _get_client(self):
+    def _get_client(self) -> Any:
         """Build the client on first use.
 
         Deferred so importing this module never needs an API key, and so a

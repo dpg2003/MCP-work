@@ -190,6 +190,14 @@ virtualenv so ruff stays out of the project's:
 python3 -m venv /tmp/lint && /tmp/lint/bin/pip install -q ruff==0.17.7
 /tmp/lint/bin/ruff check .
 ```
+
+A fourth job type-checks each service's modules with mypy (`mypy.ini`,
+`tools/typecheck.sh`). Locally, after `./setup.sh`:
+
+```bash
+python3 -m venv /tmp/mypy && /tmp/mypy/bin/pip install -q mypy==2.4.1
+MYPY=/tmp/mypy/bin/mypy tools/typecheck.sh
+```
  Before the workflow was added, the full `./run_tests.sh` was
 run locally under Python 3.11 and passed.
 

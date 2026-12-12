@@ -76,6 +76,30 @@ jobs:
           python -m pip install --quiet "ruff==0.17.7"
           ruff check --output-format=github .
 
+  typecheck:
+    name: type check (mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: fde-assessment/*/requirements.txt
+
+      # mypy needs the services' dependencies to check their imports, and
+      # lives in its own virtualenv so it cannot change what the tests run on.
+      - name: Install (./setup.sh)
+        run: ./setup.sh
+
+      - name: mypy, one service at a time
+        run: |
+          python -m venv "$RUNNER_TEMP/mypy"
+          "$RUNNER_TEMP/mypy/bin/pip" install --quiet "mypy==2.4.1"
+          MYPY="$RUNNER_TEMP/mypy/bin/mypy" tools/typecheck.sh
+
   audit:
     name: dependency audit
     runs-on: ubuntu-latest
