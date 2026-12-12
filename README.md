@@ -5,7 +5,8 @@ MCP security gateway, a streaming PII-redaction guardrail, and a
 rate-limiting/fallback router.
 
 Each lives in its own folder with its own pinned `requirements.txt`, its own
-pytest suite, and its own README.
+pytest suite, and its own README. Behaviour changes, and what to check before
+upgrading, are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
