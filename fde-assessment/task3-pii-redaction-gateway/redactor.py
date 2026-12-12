@@ -24,7 +24,8 @@ For each chunk:
    * ``len(buffer) - max_hold`` is a floor, not a ceiling: it caps how much
      can ever be held so a pathological input cannot grow the buffer without
      bound. SSNs (11 characters) and cards (at most 23) always fit inside the
-     held window. Emails do not have to: ``EMAIL`` has no length cap, so an
+     held window, unless invisible characters pad them past it: each zero-width
+     character counts toward ``max_hold`` like any other. Emails do not have to: ``EMAIL`` has no length cap, so an
      address longer than ``max_hold`` streams out with its leading characters
      unredacted -- a 300-character local part (312-character address)
      streamed one character at a time leaked its first 54 characters when
@@ -90,10 +91,35 @@ EMAIL = r"[A-Za-z0-9._%+\-]+@[A-Za-z0-9](?:[A-Za-z0-9\-]*[A-Za-z0-9])?(?:\.[A-Za
 # not separators (IP addresses, dates, prose).
 SEP = r"[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]"
 
+# Invisible format characters: soft hyphen U+00AD, zero-width space U+200B,
+# zero-width non-joiner U+200C, zero-width joiner U+200D, word joiner U+2060
+# and zero-width no-break space U+FEFF. They render as nothing, so
+# "4\u200b111 1111 1111 1111" looks like a card on screen while no digit
+# pattern can see one. Wherever a digit or separator may stand, any number of
+# these may follow it and are redacted with the match.
+IGNORABLE = r"[\u00ad\u200b\u200c\u200d\u2060\ufeff]"
+_DIGIT_UNIT = rf"(?:\d{IGNORABLE}*)"
+_SEP_UNIT = rf"(?:{SEP}{IGNORABLE}*)"
+
+# Word boundaries that see through invisible characters. ``\b`` treats U+200B
+# as a non-word character, so "x\u200b4111..." would gain a boundary the
+# reader cannot see, and "4111\u200b1111..." would gain one in the middle of a
+# number. A match may not start right after a word or invisible character (the
+# leading invisibles are consumed by the match itself instead), and may not end
+# where only invisibles stand between it and a word character. On text with no
+# invisible characters both are exactly ``\b`` next to a digit.
+_NUMBER_START = rf"(?<![\w\u00ad\u200b\u200c\u200d\u2060\ufeff]){IGNORABLE}*"
+_NUMBER_END = rf"(?!{IGNORABLE}*\w)"
+
 # SSN: the 3-2-4 grouping with an explicit separator. A bare 9-digit run is NOT
 # matched -- that is a product code, an order number, or a phone number far more
 # often than it is an SSN.
-SSN = rf"\b\d{{3}}(?P<ssn_sep>{SEP})\d{{2}}(?P=ssn_sep)\d{{4}}\b"
+SSN = (
+    rf"{_NUMBER_START}{_DIGIT_UNIT}{{3}}(?P<ssn_sep>{SEP}){IGNORABLE}*"
+    rf"{_DIGIT_UNIT}{{2}}(?P=ssn_sep){IGNORABLE}*{_DIGIT_UNIT}{{4}}{_NUMBER_END}"
+)
+# The same pattern for text with no invisible characters, where it reduces to this.
+_SSN_PLAIN = rf"\b\d{{3}}(?P<ssn_sep>{SEP})\d{{2}}(?P=ssn_sep)\d{{4}}\b"
 
 # Card: 13-19 digits in a real PAN layout, then a Luhn check (see _passes_luhn).
 # Either unseparated, or grouped 4-4-4-4-x (17-19 digits), 4-4-4-x (13-19) or
@@ -105,7 +131,15 @@ SSN = rf"\b\d{{3}}(?P<ssn_sep>{SEP})\d{{2}}(?P=ssn_sep)\d{{4}}\b"
 # accepted as separators, so "192.168.1.1" and version strings cannot match.
 # 8-8 ("41111111 11111111") is not a PAN layout and is deliberately not
 # matched: it would also catch pairs of YYYYMMDD dates.
+_D, _S = _DIGIT_UNIT, _SEP_UNIT
 CARD = (
+    rf"{_NUMBER_START}(?:"
+    rf"{_D}{{13,19}}"
+    rf"|{_D}{{4}}{_S}{_D}{{4}}{_S}{_D}{{4}}{_S}(?:{_D}{{4}}{_S}{_D}{{1,3}}|{_D}{{1,7}})"
+    rf"|{_D}{{4}}{_S}{_D}{{6}}{_S}{_D}{{4,5}}"
+    rf"){_NUMBER_END}"
+)
+_CARD_PLAIN = (
     r"\b(?:"
     r"\d{13,19}"
     rf"|\d{{4}}{SEP}\d{{4}}{SEP}\d{{4}}{SEP}(?:\d{{4}}{SEP}\d{{1,3}}|\d{{1,7}})"
@@ -118,7 +152,7 @@ CARD = (
 # The longer reading is tried first, so a mistake over-redacts a CVV rather than
 # leaking the tail of a 19-digit card; this is the fallback when it fails.
 _CARD_FIRST_FOUR_GROUPS = re.compile(
-    rf"(?P<card>\d{{4}}{SEP}\d{{4}}{SEP}\d{{4}}{SEP}\d{{4}})(?={SEP}\d)"
+    rf"(?P<card>{IGNORABLE}*{_D}{{4}}{_S}{_D}{{4}}{_S}{_D}{{4}}{_S}{_D}{{4}})(?={_S}\d)"
 )
 
 # The full alternation, and two cheaper specialisations of it.
@@ -140,15 +174,24 @@ _CARD_FIRST_FOUR_GROUPS = re.compile(
 # full-width ("１２３-４５-６７８９"), Arabic-Indic and other Unicode decimal
 # digits are treated exactly like ASCII ones. (The probe used to be ``[0-9]``,
 # which let text whose only digits were non-ASCII skip the numeric scan.)
+#
+# The same gate keeps invisible-character support off the common path. The
+# patterns that see through invisibles cannot start with a digit, so the engine
+# loses its fast skip to the next digit and scans ran ~1.8x slower. Text with
+# no invisible character gets the plain patterns, which are what the full ones
+# reduce to on such text.
 PATTERN = re.compile(
     rf"(?P<email>{EMAIL})|(?P<ssn>{SSN})|(?P<card>{CARD})",
 )
 _PATTERN_EMAIL_ONLY = re.compile(rf"(?P<email>{EMAIL})")
 _PATTERN_NUMERIC_ONLY = re.compile(rf"(?P<ssn>{SSN})|(?P<card>{CARD})")
+_PATTERN_PLAIN = re.compile(rf"(?P<email>{EMAIL})|(?P<ssn>{_SSN_PLAIN})|(?P<card>{_CARD_PLAIN})")
+_PATTERN_NUMERIC_PLAIN = re.compile(rf"(?P<ssn>{_SSN_PLAIN})|(?P<card>{_CARD_PLAIN})")
 
 # Cheap content probes. ``str.find`` and a single-character scan are linear with
 # a very small constant, unlike the alternation they guard.
 _HAS_DIGIT = re.compile(r"\d").search
+_HAS_IGNORABLE = re.compile(IGNORABLE).search
 _NON_DIGITS = re.compile(r"\D").sub
 
 
@@ -159,13 +202,16 @@ def _pattern_for(text: str) -> re.Pattern[str] | None:
     is identical to :data:`PATTERN`'s, because the alternatives it omits cannot
     match text that lacks their mandatory characters. The digit probe is
     ``\\d``, the same class the patterns use, so this holds for non-ASCII
-    digits too.
+    digits too. The plain numeric patterns are chosen only for text with no
+    invisible character, on which they match exactly what the full ones do.
     """
     has_at = "@" in text
-    has_digit = _HAS_DIGIT(text) is not None
+    if _HAS_DIGIT(text) is None:
+        return _PATTERN_EMAIL_ONLY if has_at else None
+    plain = _HAS_IGNORABLE(text) is None
     if has_at:
-        return PATTERN if has_digit else _PATTERN_EMAIL_ONLY
-    return _PATTERN_NUMERIC_ONLY if has_digit else None
+        return _PATTERN_PLAIN if plain else PATTERN
+    return _PATTERN_NUMERIC_PLAIN if plain else _PATTERN_NUMERIC_ONLY
 
 # Suffixes that could still grow into a match. Anchored to the end of the
 # buffer; the earliest such start is what gets held back.
@@ -182,11 +228,29 @@ def _pattern_for(text: str) -> re.Pattern[str] | None:
 # no match is lost. Verified against the backtracking form over 25,000+
 # randomised inputs in tests/test_partial_equivalence.py. Measured: 38.6us ->
 # 17.1us per search on a representative buffer.
+#
+# Invisible characters ride along with the digit or separator before them, as
+# in the full patterns; the possessive forms of those units are used so that a
+# trailing run of them cannot be split. A buffer ending in invisibles alone is
+# held too, because the number they may precede has not arrived yet.
+_I = IGNORABLE
+_PD = rf"(?:\d{_I}*+)"
+_PS = rf"(?:{SEP}{_I}*+)"
 PARTIAL = re.compile(
     r"(?:"
     r"[A-Za-z0-9._%+\-]++(?:@[A-Za-z0-9.\-]*+)?"    # email: local part, maybe @domain-so-far
-    rf"|\d{{1,3}}+(?:{SEP}\d{{0,2}}+(?:{SEP}\d{{0,4}}+)?)?"  # ssn: 3-2-4 built up
-    rf"|\d(?:{SEP}?\d)*+{SEP}?+"                       # card: digit run, maybe trailing separator
+    rf"|{_I}*+{_PD}{{1,3}}+(?:{_PS}{_PD}{{0,2}}+(?:{_PS}{_PD}{{0,4}}+)?)?"  # ssn: 3-2-4 built up
+    rf"|{_I}*+{_PD}(?:{_PS}?{_PD})*+{_PS}?+"                # card: digit run, maybe trailing separator
+    rf"|{_I}++"                                             # invisibles that may precede a number
+    r")\Z"
+)
+# What PARTIAL reduces to on text with no invisible characters; chosen by the
+# same gate as the full patterns.
+_PARTIAL_PLAIN = re.compile(
+    r"(?:"
+    r"[A-Za-z0-9._%+\-]++(?:@[A-Za-z0-9.\-]*+)?"
+    rf"|\d{{1,3}}+(?:{SEP}\d{{0,2}}+(?:{SEP}\d{{0,4}}+)?)?"
+    rf"|\d(?:{SEP}?\d)*+{SEP}?+"
     r")\Z"
 )
 
@@ -274,7 +338,9 @@ def _partial_prefix_start(text: str, max_hold: int = DEFAULT_MAX_HOLD) -> int:
     clamped to it anyway. Skipping those start positions is pure saved work on
     a long buffer.
     """
-    match = PARTIAL.search(text, max(0, len(text) - max_hold))
+    window = max(0, len(text) - max_hold)
+    pattern = PARTIAL if _HAS_IGNORABLE(text, window) else _PARTIAL_PLAIN
+    match = pattern.search(text, window)
     return match.start() if match else len(text)
 
 

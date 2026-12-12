@@ -35,13 +35,28 @@ def reference_matches(text: str) -> list[tuple[int, int, str]]:
         if match.groupdict().get("card") is None or _is_card(group):
             out.append((start, match.end(), group))
             position = match.end()
-        elif re.fullmatch(r"\d{4}(?:[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]\d{4}){3}[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]\d{1,3}", group) \
-                and _is_card(group[:19]):
-            out.append((start, start + 19, group[:19]))
-            position = start + 19
+        elif (four := _first_four_groups(group)) is not None and _is_card(four):
+            out.append((start, start + len(four), four))
+            position = start + len(four)
         else:
             position = start + 1
     return out
+
+
+_SEP = r"[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]"
+_INVISIBLE = r"[\u00ad\u200b\u200c\u200d\u2060\ufeff]"
+_GROUP = rf"{_INVISIBLE}*(?:\d{_INVISIBLE}*){{4}}"
+
+
+def _first_four_groups(candidate: str) -> str | None:
+    """The 4-4-4-4 prefix of a 4-4-4-4-x candidate (x of 1-3 digits), else ``None``.
+
+    Invisible characters may follow any digit or separator, so the prefix is
+    found by shape rather than by slicing 19 characters.
+    """
+    shape = rf"({_GROUP}(?:{_SEP}{_GROUP}){{3}}){_SEP}{_INVISIBLE}*(?:\d{_INVISIBLE}*){{1,3}}"
+    match = re.fullmatch(shape, candidate)
+    return match.group(1) if match else None
 
 
 def _is_card(candidate: str) -> bool:
@@ -117,7 +132,7 @@ def test_digit_run_no_longer_takes_the_quadratic_email_path():
 # --------------------------------------------------------------------------
 # Randomised differential testing
 # --------------------------------------------------------------------------
-ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011\u2013\u2212"
+ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011\u2013\u2212" + "\u200b\u2060"
 
 SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX,
            "a@b.cc", "x.y+z%1@sub.domain.co.uk", "987 65 4321", "4111-1111-1111-1111"]

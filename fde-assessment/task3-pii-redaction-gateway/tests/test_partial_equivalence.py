@@ -17,12 +17,18 @@ import pytest
 from conftest import AMEX, EMAIL, MASTERCARD, SSN, VISA, VISA_SPACED
 from redactor import CARD, DEFAULT_MAX_HOLD, PARTIAL, _partial_prefix_start
 
-# The original, backtracking form. Kept here as the oracle only.
+# The original, backtracking form. Kept here as the oracle only. Invisible
+# characters may follow any digit or separator, or stand alone at the end.
+_SEP = r"[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]"
+_INVISIBLE = r"[\u00ad\u200b\u200c\u200d\u2060\ufeff]"
+_DIGIT = rf"(?:\d{_INVISIBLE}*)"
+_SEPARATOR = rf"(?:{_SEP}{_INVISIBLE}*)"
 REFERENCE = re.compile(
     r"(?:"
     r"[A-Za-z0-9._%+\-]+(?:@[A-Za-z0-9.\-]*)?"
-    r"|\d{1,3}(?:[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]\d{0,2}(?:[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]\d{0,4})?)?"
-    r"|\d(?:[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]?\d)*[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]?"
+    rf"|{_INVISIBLE}*{_DIGIT}{{1,3}}(?:{_SEPARATOR}{_DIGIT}{{0,2}}(?:{_SEPARATOR}{_DIGIT}{{0,4}})?)?"
+    rf"|{_INVISIBLE}*{_DIGIT}(?:{_SEPARATOR}?{_DIGIT})*{_SEPARATOR}?"
+    rf"|{_INVISIBLE}+"
     r")\Z"
 )
 
@@ -96,7 +102,7 @@ def test_hold_back_covers_every_prefix_of_every_card_layout(card):
 # --------------------------------------------------------------------------
 # Randomised
 # --------------------------------------------------------------------------
-ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011\u2013\u2212"
+ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011\u2013\u2212" + "\u200b\u2060"
 
 
 def test_random_strings_match_the_backtracking_form():

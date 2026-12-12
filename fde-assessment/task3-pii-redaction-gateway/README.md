@@ -191,6 +191,18 @@ reviews the transcript — but redacting the answer the user asked for. So:
   `123–45–6789` with en dashes, is caught. A two-ended range such as
   `1990–2020` is not a card or SSN shape and is left alone. Dots, slashes and
   em dashes are not separators.
+- **Invisible characters** (soft hyphen, zero-width space, zero-width
+  non-joiner and joiner, word joiner, zero-width no-break space) after any
+  digit or separator are seen through and redacted with the number, so
+  `4\u200b111 1111 1111 1111` cannot slip past by looking like a card while not
+  matching as one. They are ignored, not treated as separators:
+  `4111\u200b1111 1111 1111` reads as 8-4-4 and is not a card layout. Nor do
+  they create a word boundary, so `x\u200b4111111111111111` is treated like
+  `x4111111111111111`. Each one counts toward the `max_hold` window, so a
+  number padded past 256 characters loses the split-width guarantee. Text with
+  no invisible character runs the original patterns: the extra handling costs
+  nothing on it. Emails are not covered: in `jo\u200bhn@example.com` only
+  `hn@example.com` is redacted and `jo` leaks.
 - **Emails** require a dot-separated TLD of 2–63 letters, so `user@localhost`
   and `@mentions` do not match.
 

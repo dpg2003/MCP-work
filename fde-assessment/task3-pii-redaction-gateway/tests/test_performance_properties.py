@@ -74,7 +74,17 @@ def test_the_narrowing_gate_selects_the_cheap_pattern():
     assert _pattern_for("1234567890") is not PATTERN          # no '@' -> numeric only
     assert _pattern_for("plain prose here") is None           # neither -> no scan at all
     assert _pattern_for("a@b.cc") is not PATTERN              # no digit -> email only
-    assert _pattern_for("a@b.cc 123") is PATTERN              # both -> full alternation
+    assert _pattern_for("a@b.cc 123") is not None             # both -> full alternation
+    assert _pattern_for("a@b.cc 123").groupindex.keys() == PATTERN.groupindex.keys()
+    assert _pattern_for("a@b.cc 1\u200b23") is PATTERN       # an invisible character -> the full form
+
+
+def test_invisible_characters_select_the_patterns_that_see_through_them():
+    """Text with a zero-width character gets the full patterns; text without one gets the plain ones."""
+    plain, invisible = "card 4111 1111 1111 1111", "card 4\u200b111 1111 1111 1111"
+    assert _pattern_for(plain) is not _pattern_for(invisible)
+    assert [m.group() for m in find_matches(plain)] == ["4111 1111 1111 1111"]
+    assert [m.group() for m in find_matches(invisible)] == ["4\u200b111 1111 1111 1111"]
 
 
 def test_text_with_no_pii_characters_skips_scanning_entirely():
