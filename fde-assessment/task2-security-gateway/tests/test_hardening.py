@@ -272,9 +272,46 @@ def test_a_valid_limit_is_parsed(monkeypatch):
     assert gateway.env_int("GATEWAY_MAX_KEEPALIVE", 20, minimum=0) == 0
 
 
+@pytest.mark.parametrize("raw", ["0", "0.0", "-1", "abc", "nan", "inf", "-inf"])
+def test_an_unusable_timeout_names_the_variable(monkeypatch, raw):
+    """Zero, negatives, non-numbers and non-finite values are refused with the variable's name."""
+    monkeypatch.setenv("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", raw)
+    with pytest.raises(ValueError, match="GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS"):
+        gateway.env_seconds("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", 5.0)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(" 2.5 ", 2.5), ("30", 30.0), ("0.05", 0.05), ("", 5.0)])
+def test_a_valid_timeout_is_parsed(monkeypatch, raw, expected):
+    """Fractions and whole numbers parse, whitespace allowed; empty means the default."""
+    monkeypatch.setenv("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", raw)
+    assert gateway.env_seconds("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", 5.0) == expected
+
+
+def test_the_configured_timeout_reaches_the_downstream_client():
+    """The variable sets the app's deadline, and the client it builds at startup uses it."""
+    code = (
+        "import asyncio, gateway\n"
+        "app = gateway.create_app()\n"
+        "async def main():\n"
+        "    async with app.router.lifespan_context(app):\n"
+        "        print(app.state.timeout_seconds, app.state.client.timeout.read)\n"
+        "asyncio.run(main())\n"
+    )
+    env = {**os.environ, "GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS": "1.5",
+           "GATEWAY_TOKEN_SECRET": "s" * 32}
+    env.pop("GATEWAY_TOKEN_SECRET_PREVIOUS", None)
+    env.pop("GATEWAY_REVOCATION_FILE", None)
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=str(Path(gateway.__file__).parent),
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["1.5", "1.5"]
+
+
 @pytest.mark.parametrize("name", [
     "GATEWAY_MAX_BODY_BYTES", "GATEWAY_MAX_BATCH_SIZE",
-    "GATEWAY_MAX_CONNECTIONS", "GATEWAY_MAX_KEEPALIVE",
+    "GATEWAY_MAX_CONNECTIONS", "GATEWAY_MAX_KEEPALIVE", "GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS",
 ])
 def test_the_gateway_will_not_load_with_a_bad_limit(name):
     """The limits are read at import, so ``uvicorn gateway:app`` fails at startup."""

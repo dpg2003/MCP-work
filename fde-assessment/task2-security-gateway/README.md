@@ -260,10 +260,15 @@ error — which is what an MCP client is actually equipped to parse.
 - **Bounded downstream pool** (`GATEWAY_MAX_CONNECTIONS` / `GATEWAY_MAX_KEEPALIVE`,
   default 100/20), so a burst surfaces as queuing rather than exhausting file
   descriptors.
+- **Downstream deadline** (`GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS`, default 5).
+  A downstream call that takes longer is abandoned and the client gets a prompt
+  502 with `"reason": "timeout"`, so a hung tool server cannot hold connections
+  open indefinitely. Fractions are allowed.
 - **Limits are validated at startup.** A non-integer, or a value below 1 (below
   0 for keep-alive), stops the gateway from loading with an error naming the
-  variable, instead of silently turning every request into a 413. An empty value
-  counts as unset.
+  variable, instead of silently turning every request into a 413. The deadline
+  must be a finite number of seconds above 0: zero would fail every call and
+  `inf` would mean none. An empty value counts as unset.
 - **Request ids.** Every response carries `X-Request-Id`, including 400s, 401s
   and 413s that return before any forwarding. A caller-supplied id is kept if
   it is 1–128 characters of `[A-Za-z0-9._:-]`, and otherwise replaced with a

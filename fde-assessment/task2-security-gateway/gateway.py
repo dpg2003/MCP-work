@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import unicodedata
@@ -136,6 +137,28 @@ def env_int(name: str, default: int, *, minimum: int = 1) -> int:
     return value
 
 
+def env_seconds(name: str, default: float) -> float:
+    """Read a duration in seconds from the environment, refusing values that cannot work.
+
+    Zero fails every downstream call before it starts, a negative value means
+    nothing, and NaN or infinity would mean no deadline at all, which is how a
+    hung downstream ties up a gateway worker. An empty value counts as unset.
+
+    Raises:
+        ValueError: The value is not a finite number above zero.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds, got {raw!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite number of seconds above 0, got {raw!r}")
+    return value
+
+
 _TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
 _FALSE_WORDS = frozenset({"0", "false", "no", "off"})
 
@@ -185,6 +208,8 @@ UPSTREAM_ERROR = -32003
 
 DEFAULT_DOWNSTREAM_URL = "http://127.0.0.1:9001/mcp"
 DEFAULT_TIMEOUT_SECONDS = 5.0
+# Deadline for each downstream call; past it the client gets a prompt 502.
+DOWNSTREAM_TIMEOUT_SECONDS = env_seconds("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
 
 
 # --------------------------------------------------------------------------
@@ -421,7 +446,7 @@ def authorize(message: dict[str, Any], principal: Principal | None,
 def create_app(
     downstream_url: str | None = None,
     client: httpx.AsyncClient | None = None,
-    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout_seconds: float = DOWNSTREAM_TIMEOUT_SECONDS,
     max_body_bytes: int = MAX_BODY_BYTES,
     max_batch_size: int = MAX_BATCH_SIZE,
     require_auth_for_list: bool | None = None,
