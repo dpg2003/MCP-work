@@ -9,7 +9,6 @@ import pytest
 
 import app as app_module
 from admission import AdmissionController
-from conftest import FakeClock
 from providers import StubProvider
 from rate_limiter import RateLimiter
 from router import ModelRouter
@@ -249,7 +248,7 @@ def _python(code: str, cwd, env_extra: dict[str, str] | None = None):
     env["PYTHONPATH"] = project + os.pathsep + env.get("PYTHONPATH", "")
     env.update(env_extra or {})
     return subprocess.run([sys.executable, "-c", code], cwd=cwd, env=env,
-                          capture_output=True, text=True, timeout=60)
+                          capture_output=True, text=True, timeout=60, check=False)
 
 
 def test_importing_the_module_has_no_side_effects(tmp_path):

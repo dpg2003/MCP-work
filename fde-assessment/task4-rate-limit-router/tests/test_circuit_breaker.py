@@ -9,7 +9,6 @@ test in the suite asked the question -- which is why the defect shipped.
 
 from __future__ import annotations
 
-import asyncio
 import time
 
 import pytest

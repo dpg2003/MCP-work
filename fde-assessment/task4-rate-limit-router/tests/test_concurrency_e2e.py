@@ -18,7 +18,7 @@ import pytest
 
 from app import create_app
 from errors import RATE_LIMIT_EXCEEDED
-from providers import Completion, ProviderUnavailable, StubProvider
+from providers import Completion, ProviderUnavailable
 from rate_limiter import RateLimiter
 from router import ModelRouter
 from tenants import TenantRegistry

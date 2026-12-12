@@ -230,7 +230,7 @@ def test_rapid_fire_requests_do_not_interleave_or_corrupt_frames(client):
 def test_concurrent_refunds_all_get_unique_ids(client):
     """Twenty-five pipelined refunds allocate twenty-five distinct ids, proving the datastore lock actually serialises them."""
     ids = []
-    for index in range(25):
+    for _ in range(25):
         ids.append(client.next_id())
         client.send(
             {

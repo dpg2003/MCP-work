@@ -41,7 +41,7 @@ def reference_start(text: str) -> int:
 
 def settled_limit(text: str, start: int, max_hold: int = DEFAULT_MAX_HOLD) -> int:
     """The value ``StreamRedactor._settled_limit`` derives from a partial start."""
-    return min(max(max(0, len(text) - max_hold), start), len(text))
+    return min(max(0, len(text) - max_hold, start), len(text))
 
 
 def assert_equivalent(text: str, max_hold: int = DEFAULT_MAX_HOLD) -> None:

@@ -9,7 +9,7 @@ import pytest
 
 import fake_upstream
 from app import create_app
-from conftest import FakeClock, live_server
+from conftest import live_server
 from providers import ProviderRateLimited, ProviderTimeout, StubProvider
 from rate_limiter import RateLimiter
 from router import ModelRouter
@@ -264,7 +264,7 @@ async def test_every_error_path_shares_one_shape(client, gateway, providers):
 
 async def test_unexpected_internal_exception_is_sanitized(client, providers):
     """A bug becomes a bare 500 whose body carries no exception type, password or hostname."""
-    primary, secondary = providers
+    primary, _ = providers
     primary.error = RuntimeError("DB_PASSWORD=hunter2 host=vault.internal")
     response = await complete(client)
     assert response.status_code == 500

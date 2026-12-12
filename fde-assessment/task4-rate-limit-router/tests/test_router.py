@@ -15,7 +15,6 @@ from errors import UPSTREAM_UNAVAILABLE, GatewayError
 from providers import (
     HttpModelProvider,
     ProviderRateLimited,
-    ProviderRejected,
     ProviderTimeout,
     ProviderUnavailable,
     StubProvider,

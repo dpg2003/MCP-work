@@ -17,7 +17,7 @@ import app as app_module
 from providers import StubProvider
 from rate_limiter import RateLimiter
 from router import ModelRouter
-from tenants import DEFAULT_TIERS, Quota, Tenant, TenantRegistry, hash_key
+from tenants import DEFAULT_TIERS, Quota, TenantRegistry, hash_key
 
 
 # --------------------------------------------------------------------------

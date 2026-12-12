@@ -6,10 +6,9 @@ import asyncio
 import time
 
 import httpx
-import pytest
 
 from app import ERROR_SENTINEL, create_app
-from conftest import EMAIL, SSN, VISA_SPACED, live_server
+from conftest import EMAIL, SSN, live_server
 from providers import MockProvider, SSEMockProvider, UpstreamStreamError
 from redactor import REPLACEMENT
 

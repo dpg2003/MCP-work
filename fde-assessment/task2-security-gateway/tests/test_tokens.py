@@ -126,7 +126,7 @@ def _run_cli(secret_value: str | None, *args: str) -> subprocess.CompletedProces
         env["GATEWAY_TOKEN_SECRET"] = secret_value
     return subprocess.run(
         [sys.executable, "tokens.py", *args], cwd=str(PROJECT_ROOT), env=env,
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=30, check=False,
     )
 
 
@@ -152,7 +152,7 @@ def test_cli_mints_a_verifiable_token_with_a_valid_secret():
 
 @pytest.mark.parametrize(
     "token",
-    ["abc.\xe4\xe4", "\xe4bc.def", "a​.b", "abc.d\xa0ef"],
+    ["abc.\xe4\xe4", "\xe4bc.def", "a\u200b.b", "abc.d\xa0ef"],
     ids=["latin1-signature", "latin1-payload", "zero-width", "nbsp"],
 )
 def test_non_ascii_token_is_invalid_not_a_crash(token):

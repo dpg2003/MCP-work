@@ -75,8 +75,8 @@ class StdioClient:
         because the server answers pipelined requests concurrently and may
         reply out of order.
         """
-        for line in self.proc.stdout:  # type: ignore[union-attr]
-            line = line.rstrip("\n")
+        for raw_line in self.proc.stdout:  # type: ignore[union-attr]
+            line = raw_line.rstrip("\n")
             with self._lock:
                 self.stdout_lines.append(line)
                 try:
