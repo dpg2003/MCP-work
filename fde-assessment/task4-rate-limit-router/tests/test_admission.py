@@ -325,3 +325,72 @@ async def test_queue_worker_restarts_if_it_was_lost(limiter):
         pass
     assert (await asyncio.wait_for(queue.submit(("a", 1)), timeout=5)).allowed
     await queue.aclose()
+
+
+async def test_a_short_batch_result_fails_every_waiter_instead_of_hanging():
+    """If the batch function returns fewer results than requests, nobody may hang.
+
+    zip() would pair the first results and silently drop the rest, leaving
+    those callers awaiting a future that never resolves.
+    """
+    calls = []
+
+    def short_then_correct(payloads):
+        """Return one result too few on the first call, then behave."""
+        calls.append(len(payloads))
+        results = [f"ok:{p}" for p in payloads]
+        return results[:-1] if len(calls) == 1 else results
+
+    queue = _GroupCommitQueue(short_then_correct, "test")
+    # Both submissions are queued before the worker first runs, so they are
+    # drained as one group.
+    first = asyncio.ensure_future(queue.submit("a"))
+    second = asyncio.ensure_future(queue.submit("b"))
+    results = await asyncio.wait_for(
+        asyncio.gather(first, second, return_exceptions=True), timeout=5
+    )
+    assert calls[0] == 2, "both requests must have been decided as one group"
+    assert all(isinstance(r, RuntimeError) for r in results), results
+    assert "2 items" in str(results[0])
+    # The worker survives the mismatch and serves the next request normally.
+    assert await asyncio.wait_for(queue.submit("c"), timeout=5) == "ok:c"
+    await queue.aclose()
+
+
+async def test_aclose_logs_a_worker_that_had_already_died(caplog):
+    """A dead worker's exception is logged at shutdown, not swallowed silently."""
+    queue = _GroupCommitQueue(lambda payloads: payloads, "test")
+
+    async def boom():
+        """Stand in for a worker that crashed."""
+        raise ValueError("worker crashed")
+
+    queue._worker = asyncio.ensure_future(boom())
+    await asyncio.sleep(0)
+    with caplog.at_level("ERROR", logger="fde.admission"):
+        await queue.aclose()
+    assert "worker had failed before shutdown" in caplog.text
+    assert "worker crashed" in caplog.text
+
+
+class _Fatal(BaseException):
+    """A non-Exception BaseException, standing in for SystemExit-like signals."""
+
+
+async def test_aclose_does_not_swallow_non_exception_base_exceptions():
+    """Only cancellation and ordinary errors are absorbed at shutdown.
+
+    The old ``except BaseException: pass`` also ate SystemExit and friends. A
+    custom BaseException subclass checks the narrowing without raising a real
+    KeyboardInterrupt, which asyncio would propagate out of the event loop.
+    """
+    queue = _GroupCommitQueue(lambda payloads: payloads, "test")
+
+    async def fatal():
+        """Stand in for a worker that hit a process-level signal."""
+        raise _Fatal
+
+    queue._worker = asyncio.ensure_future(fatal())
+    await asyncio.sleep(0)
+    with pytest.raises(_Fatal):
+        await queue.aclose()

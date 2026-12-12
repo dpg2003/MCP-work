@@ -107,7 +107,22 @@ class _GroupCommitQueue:
                         item.future.set_exception(exc)
                 continue
 
-            for item, result in zip(group, results):
+            if len(results) != len(group):
+                # zip() would silently drop the unmatched waiters, and their
+                # futures would then never resolve: those requests would hang
+                # until the client gave up. Fail the whole group instead.
+                logger.error(
+                    "%s batch returned %d results for %d items", self._name, len(results), len(group)
+                )
+                mismatch = RuntimeError(
+                    f"{self._name} batch returned {len(results)} results for {len(group)} items"
+                )
+                for item in group:
+                    if not item.future.done():
+                        item.future.set_exception(mismatch)
+                continue
+
+            for item, result in zip(group, results, strict=True):
                 if not item.future.done():
                     item.future.set_result(result)
 
@@ -118,8 +133,13 @@ class _GroupCommitQueue:
             self._worker.cancel()
             try:
                 await self._worker
-            except BaseException:  # pragma: no cover - shutdown
+            except asyncio.CancelledError:
                 pass
+            except Exception:
+                # The worker had already died. Shutdown still completes, but the
+                # cause is logged rather than discarded. KeyboardInterrupt and
+                # SystemExit are not caught: they must still stop the process.
+                logger.exception("%s worker had failed before shutdown", self._name)
             self._worker = None
         while not self._queue.empty():  # pragma: no cover - shutdown race
             pending = self._queue.get_nowait()
