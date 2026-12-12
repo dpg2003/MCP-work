@@ -1,0 +1,25 @@
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+*.sqlite3
+*.sqlite3-shm
+*.sqlite3-wal
+*.db
+
+# Secrets. Every service reads its key from the environment
+# (GATEWAY_TOKEN_SECRET, PII_GATEWAY_API_KEY, ANTHROPIC_API_KEY), so a local
+# env file or key file is the likeliest way one ends up in a commit.
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+.claude/settings.local.json
+
+# Test and coverage output
+.coverage
+.coverage.*
+htmlcov/
