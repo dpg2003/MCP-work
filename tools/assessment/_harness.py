@@ -151,7 +151,7 @@ class StdioMCP:
         try:
             self.proc.stdin.close()
             self.proc.wait(timeout=5)
-        except Exception:  # pragma: no cover
+        except (OSError, subprocess.TimeoutExpired):  # pragma: no cover
             self.proc.kill()
         return self.proc.stderr.read()
 

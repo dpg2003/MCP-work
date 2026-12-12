@@ -434,7 +434,7 @@ def __getattr__(name: str) -> Any:
     directory or logs the demo-tenants warning as a side effect.
     """
     if name == "app":
-        global _app
+        global _app  # noqa: PLW0603 -- the lazy module attribute this hook exists to build
         if _app is None:
             _app = create_app()
         return _app

@@ -182,7 +182,15 @@ Actions tab, *Run workflow*): `./setup.sh`, then `./run_tests.sh` (docs gate, co
 tests and all four suites), then the 54-case matrix. It runs on Python 3.11
 (the dev container's version), 3.12 and 3.13, with Task 3 pinned to the mock
 provider, so it needs no secrets. A separate job runs `pip-audit` on every
-requirements file. Before the workflow was added, the full `./run_tests.sh` was
+requirements file, and another runs `ruff check .` against the rules in
+`ruff.toml` (likely bugs, not style). To lint locally, from a throwaway
+virtualenv so ruff stays out of the project's:
+
+```bash
+python3 -m venv /tmp/lint && /tmp/lint/bin/pip install -q ruff==0.17.7
+/tmp/lint/bin/ruff check .
+```
+ Before the workflow was added, the full `./run_tests.sh` was
 run locally under Python 3.11 and passed.
 
 ---

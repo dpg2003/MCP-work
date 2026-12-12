@@ -58,6 +58,24 @@ jobs:
           path: ${{ runner.temp }}/ASSESSMENT_RESULTS.md
           if-no-files-found: ignore
 
+  lint:
+    name: lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Rules live in ruff.toml. The version is pinned so a ruff release that
+      # adds checks to a selected family cannot turn CI red on its own.
+      - name: ruff check
+        run: |
+          python -m pip install --quiet "ruff==0.17.7"
+          ruff check --output-format=github .
+
   audit:
     name: dependency audit
     runs-on: ubuntu-latest

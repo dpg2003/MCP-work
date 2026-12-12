@@ -180,7 +180,8 @@ class StdioClient:
             if self.proc.stdin and not self.proc.stdin.closed:
                 self.proc.stdin.close()
             self.proc.wait(timeout=5)
-        except Exception:
+        except (OSError, subprocess.TimeoutExpired):
+            # A dead pipe or a server that will not exit: kill it.
             self.proc.kill()
             self.proc.wait(timeout=5)
 
