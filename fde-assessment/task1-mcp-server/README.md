@@ -55,6 +55,12 @@ The suite spawns `server.py` as a real subprocess and speaks raw JSON-RPC over
 the pipe — no in-process shortcuts — so every assertion is about bytes that
 actually crossed the transport.
 
+Every test gets a server process of its own. Each costs about 0.6 s of CPU to
+start, nearly all of it importing the MCP SDK and pydantic, so the fixtures keep
+a few untouched servers starting in the background (one per core, up to four)
+and hand the oldest to the next test. On four cores the suite runs in about
+21 s instead of 51 s. `MCP_TEST_SERVER_POOL=0` starts each server on demand.
+
 ## Tools
 
 | Tool | Inputs | Rules |

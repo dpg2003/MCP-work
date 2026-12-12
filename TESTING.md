@@ -29,7 +29,7 @@ finishes, everything below works.
 | Task | What it does |
 | --- | --- |
 | **Tests: ALL (doc check + 4 suites)** | Doc check + config check + tooling tests + all four suites, 911 service tests (~1.5 min) |
-| Tests: Task 1 - MCP server | 62 tests (~50 s) |
+| Tests: Task 1 - MCP server | 62 tests (~20 s on four cores) |
 | Tests: Task 2 - security gateway | 171 tests |
 | Tests: Task 3 - PII redaction | 451 tests |
 | Tests: Task 4 - rate limit router | 227 tests (~35 s) |
