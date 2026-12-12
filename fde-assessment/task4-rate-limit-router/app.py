@@ -345,6 +345,14 @@ def create_app(
                 # than charging a tenant for an outage that was not their fault.
                 await admission.release(decision.reservation_id)
                 raise
+            except asyncio.CancelledError:
+                # The client disconnected or the server is shutting down while
+                # the provider call was in flight. CancelledError is not an
+                # Exception, so the handler below never saw it and the estimate
+                # stayed charged for the rest of the window. Shielded so a
+                # second cancellation cannot interrupt the release itself.
+                await asyncio.shield(admission.release(decision.reservation_id))
+                raise
             except Exception as exc:
                 # A bug, not a provider failure. Caught here rather than left to the
                 # framework's handler so the reservation is still released, and so

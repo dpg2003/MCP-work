@@ -55,10 +55,21 @@ class _Pending:
 class _GroupCommitQueue:
     """Drains a queue and applies each drained group in a single batch call."""
 
-    def __init__(self, apply_batch, name: str, max_batch: int = DEFAULT_MAX_BATCH) -> None:
-        """Store the batch function; the worker starts lazily on first use."""
+    def __init__(self, apply_batch, name: str, max_batch: int = DEFAULT_MAX_BATCH,
+                 on_orphan=None) -> None:
+        """Store the batch function; the worker starts lazily on first use.
+
+        Args:
+            apply_batch: Decides a list of payloads, returning one result each.
+            name: Label for logs and errors.
+            max_batch: Most payloads folded into one call.
+            on_orphan: Called with a result whose caller was cancelled while
+                the batch was in flight. The batch has already been applied by
+                then, so this is the only chance to undo its side effect.
+        """
         self._apply_batch = apply_batch
         self._name = name
+        self._on_orphan = on_orphan
         self._max_batch = max_batch
         self._queue: asyncio.Queue[_Pending] = asyncio.Queue()
         self._worker: asyncio.Task | None = None
@@ -125,6 +136,8 @@ class _GroupCommitQueue:
             for item, result in zip(group, results, strict=True):
                 if not item.future.done():
                     item.future.set_result(result)
+                elif item.future.cancelled() and self._on_orphan is not None:
+                    self._on_orphan(result)
 
     async def aclose(self) -> None:
         """Stop the worker, failing anything still queued rather than hanging it."""
@@ -156,8 +169,33 @@ class AdmissionController:
     def __init__(self, limiter: RateLimiter, max_batch: int = DEFAULT_MAX_BATCH) -> None:
         """Wrap ``limiter``. Worker tasks start lazily, so this is import-safe."""
         self.limiter = limiter
-        self._admissions = _GroupCommitQueue(limiter.try_consume_many, "admission", max_batch)
+        self._admissions = _GroupCommitQueue(
+            limiter.try_consume_many, "admission", max_batch, on_orphan=self._release_orphan
+        )
         self._reconciles = _GroupCommitQueue(limiter.reconcile_many, "reconcile", max_batch)
+        self._orphan_releases: set[asyncio.Task] = set()
+
+    def _release_orphan(self, decision: Decision) -> None:
+        """Hand back a reservation admitted for a caller that has since gone.
+
+        A request cancelled while its admission was in the batch still gets a
+        reservation written; without this it would stay charged for the whole
+        window although no tokens were ever produced.
+        """
+        if not decision.allowed or decision.reservation_id is None:
+            return
+        task = asyncio.get_running_loop().create_task(
+            self._release_quietly(decision.reservation_id)
+        )
+        self._orphan_releases.add(task)
+        task.add_done_callback(self._orphan_releases.discard)
+
+    async def _release_quietly(self, reservation_id: int) -> None:
+        """Release ``reservation_id``, logging rather than raising on failure."""
+        try:
+            await self.release(reservation_id)
+        except Exception:
+            logger.exception("could not release orphaned reservation %s", reservation_id)
 
     async def try_consume(self, tenant: str, tokens: int, quota=None) -> Decision:
         """Admit or reject one request, batched with whatever else is pending.
@@ -185,8 +223,10 @@ class AdmissionController:
         return await asyncio.to_thread(self.limiter.usage, tenant)
 
     async def aclose(self) -> None:
-        """Shut both worker tasks down."""
+        """Shut both worker tasks down, finishing any orphan releases first."""
         await self._admissions.aclose()
+        if self._orphan_releases:
+            await asyncio.gather(*self._orphan_releases, return_exceptions=True)
         await self._reconciles.aclose()
 
     @property

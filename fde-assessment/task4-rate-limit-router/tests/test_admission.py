@@ -9,6 +9,7 @@ event loop free. Each of those is asserted directly.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -394,3 +395,57 @@ async def test_aclose_does_not_swallow_non_exception_base_exceptions():
     await asyncio.sleep(0)
     with pytest.raises(_Fatal):
         await queue.aclose()
+
+
+async def _wait_for_usage(controller, tenant, expected, timeout=5.0):
+    """Poll until ``tenant``'s usage equals ``expected`` or the timeout passes."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if await controller.usage(tenant) == expected:
+            return
+        await asyncio.sleep(0.02)
+    assert await controller.usage(tenant) == expected
+
+
+async def test_a_caller_cancelled_mid_batch_does_not_keep_its_reservation(limiter):
+    """Cancelling a waiting caller must not leave its admission charged.
+
+    The batch is already running in a thread when the caller is cancelled, so
+    the reservation is written anyway; the controller has to hand it back.
+    """
+    original = limiter.try_consume_many
+    in_batch = threading.Event()
+    batch_done = threading.Event()
+    results = []
+
+    def slow_batch(payloads):
+        """Signal that the batch started, take long enough to cancel into, then commit."""
+        in_batch.set()
+        time.sleep(0.2)
+        results.extend(original(payloads))
+        batch_done.set()
+        return results
+
+    limiter.try_consume_many = slow_batch
+    controller = AdmissionController(limiter)
+    waiter = asyncio.ensure_future(controller.try_consume("a", 1_000))
+    assert await asyncio.to_thread(in_batch.wait, 5)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    # Usage reads 0 until the batch commits, so wait for the commit first;
+    # otherwise the check below would pass before the reservation even exists.
+    assert await asyncio.to_thread(batch_done.wait, 5)
+    assert results[0].allowed, "the batch admitted the request after its caller left"
+    await _wait_for_usage(controller, "a", 0)
+    await controller.aclose()
+
+
+async def test_a_rejected_orphan_needs_no_release(limiter):
+    """A cancelled caller whose request was refused anyway has nothing to undo."""
+    controller = AdmissionController(limiter)
+    controller._release_orphan(
+        type("D", (), {"allowed": False, "reservation_id": None})()
+    )
+    assert not controller._orphan_releases
+    await controller.aclose()

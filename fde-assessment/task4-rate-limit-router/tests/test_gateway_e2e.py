@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
@@ -344,3 +346,39 @@ async def test_full_stack_over_real_sockets(db_path, clock):
                         assert "sk-live-9f2c31aa" not in both_down.text
             finally:
                 limiter.close()
+
+
+async def test_a_request_cancelled_mid_route_hands_its_reservation_back(db_path, clock):
+    """A client that disconnects while the provider is working is not charged.
+
+    Cancellation is not an ``Exception``, so before the fix neither release
+    handler ran and the estimate stayed in the window.
+    """
+    slow = StubProvider("primary", delay_seconds=30)
+    limiter = RateLimiter(db_path=db_path, clock=clock)
+    app = create_app(limiter=limiter, router=ModelRouter(slow, StubProvider("secondary"),
+                                                         timeout_ms=60_000),
+                     api_keys=dict(API_KEYS))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway.test"
+        ) as client:
+            request = asyncio.ensure_future(complete(client))
+            for _ in range(500):
+                if slow.call_count:
+                    break
+                await asyncio.sleep(0.01)
+            assert slow.call_count == 1, "the provider call must be in flight"
+            assert limiter.usage("tenant-acme") > 0, "the estimate is reserved while routing"
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            for _ in range(500):
+                if limiter.usage("tenant-acme") == 0:
+                    break
+                await asyncio.sleep(0.01)
+            assert limiter.usage("tenant-acme") == 0
+            assert app.state.concurrency.in_flight("tenant-acme") == 0
+    finally:
+        await app.state.admission.aclose()
+        limiter.close()
