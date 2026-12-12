@@ -197,12 +197,14 @@ async def test_the_router_skips_an_open_provider_without_calling_it():
 async def test_sustained_outage_latency_stays_far_below_the_deadline():
     """The cost assertion the breaker exists to satisfy.
 
-    With a 3000 ms per-attempt deadline and a hard-down primary, a router with
-    no health state re-attempts it on *every* request, so every client waits
-    the full deadline for as long as the outage lasts. Here the breaker must
-    confine that to the first couple of requests.
+    With a per-attempt deadline and a hard-down primary, a router with no
+    health state re-attempts it on *every* request, so every client waits the
+    full deadline for as long as the outage lasts. Here the breaker must
+    confine that to the first couple of requests. Only latency relative to the
+    deadline is asserted, so a 600 ms deadline proves what a production-sized
+    3000 ms one would, without the suite sitting out two of them.
     """
-    deadline_seconds = 3.0
+    deadline_seconds = 0.6
     dead = StubProvider("primary", error=ProviderTimeout("primary", "down"),
                         delay_seconds=deadline_seconds)
     good = StubProvider("secondary", text="ok")

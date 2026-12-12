@@ -32,7 +32,7 @@ finishes, everything below works.
 | Tests: Task 1 - MCP server | 62 tests (~20 s on four cores) |
 | Tests: Task 2 - security gateway | 171 tests |
 | Tests: Task 3 - PII redaction | 451 tests |
-| Tests: Task 4 - rate limit router | 227 tests (~35 s) |
+| Tests: Task 4 - rate limit router | 227 tests (~20 s) |
 | Benchmarks: run all | Prints throughput and latency numbers (~6 s). Exits 1 only if a benchmark fails to run |
 | Docs: coverage check | Enforces 100% docstring coverage on source, test support and test functions in `fde-assessment/`, `tools/` and `bench/` |
 | **Assessment: run the 54-case matrix** | Runs every case from the assessment test-case document and writes `ASSESSMENT_RESULTS.md` |
