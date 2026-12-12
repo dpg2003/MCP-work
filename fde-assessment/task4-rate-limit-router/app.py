@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from contextlib import asynccontextmanager
 from typing import Any
@@ -56,6 +57,37 @@ logger = logging.getLogger("fde.gateway")
 # stores only hashed keys and resolves them in constant time. Configure it with
 # TENANTS_FILE; with none set, a clearly-labelled demo registry is used and the
 # service logs a warning.
+
+
+def env_number(name: str, default: float, *, cast: type = int, minimum: float = 1) -> Any:
+    """Read a numeric setting from the environment, refusing values that cannot work.
+
+    ``int(os.environ.get(...))`` accepted ``0``, negatives, ``nan`` and ``inf``
+    without complaint: a zero or negative ``PROVIDER_TIMEOUT_MS`` made every
+    attempt time out instantly, so every request failed over and then 502'd,
+    and a ``nan`` window compared false everywhere. Startup now fails with the
+    variable's name instead. An empty value counts as unset.
+
+    Args:
+        name: Environment variable to read.
+        default: Value used when the variable is unset or empty.
+        cast: ``int`` or ``float``.
+        minimum: Smallest acceptable value, inclusive.
+
+    Raises:
+        ValueError: The value does not parse, is not finite, or is below ``minimum``.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    kind = "an integer" if cast is int else "a number"
+    try:
+        value = cast(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be {kind}, got {raw!r}") from None
+    if not math.isfinite(value) or value < minimum:
+        raise ValueError(f"{name} must be {kind} >= {minimum:g}, got {raw!r}")
+    return value
 
 
 class CompleteRequest(BaseModel):
@@ -124,8 +156,9 @@ def create_app(
     if limiter is None:
         limiter = RateLimiter(
             db_path=os.environ.get("RATE_LIMIT_DB", "rate_limit.sqlite3"),
-            limit_tokens=int(os.environ.get("RATE_LIMIT_TOKENS", DEFAULT_LIMIT_TOKENS)),
-            window_seconds=float(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS)),
+            limit_tokens=env_number("RATE_LIMIT_TOKENS", DEFAULT_LIMIT_TOKENS),
+            window_seconds=env_number("RATE_LIMIT_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS,
+                                      cast=float, minimum=0.001),
         )
     # Everything downstream talks to the async, group-committing facade rather
     # than to the limiter directly, so no request ever does SQLite I/O on the
@@ -139,13 +172,13 @@ def create_app(
         # backpressure shows up as queuing rather than as collapse.
         client = httpx.AsyncClient(
             limits=httpx.Limits(
-                max_connections=int(os.environ.get("PROVIDER_MAX_CONNECTIONS", 100)),
-                max_keepalive_connections=int(os.environ.get("PROVIDER_MAX_KEEPALIVE", 20)),
+                max_connections=env_number("PROVIDER_MAX_CONNECTIONS", 100),
+                max_keepalive_connections=env_number("PROVIDER_MAX_KEEPALIVE", 20, minimum=0),
             )
         )
         app.state.owns_client = True
         app.state.client = client
-        timeout_ms = int(os.environ.get("PROVIDER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
+        timeout_ms = env_number("PROVIDER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS)
         router = ModelRouter(
             primary=HttpModelProvider(
                 name="primary",
