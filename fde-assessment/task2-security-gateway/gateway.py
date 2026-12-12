@@ -6,7 +6,8 @@ Policy
                 without a token. Discovery is not privileged: the tool list is
                 static public metadata, and refusing it would break every
                 client's bootstrap without protecting anything. (Documented
-                decision; flip ``REQUIRE_AUTH_FOR_LIST`` to change it.)
+                decision; set ``GATEWAY_REQUIRE_AUTH_FOR_LIST=true`` to
+                require a token for it too.)
 
 ``tools/call``  Requires a valid bearer token. If ``params.name`` starts with
                 ``admin_`` the principal's role must be exactly ``admin``.
@@ -101,7 +102,6 @@ def current_request_id() -> str:
     return _CURRENT_REQUEST_ID.get()
 
 
-REQUIRE_AUTH_FOR_LIST = False
 UNAUTHENTICATED_METHODS = frozenset({"tools/list"})
 
 
@@ -128,6 +128,34 @@ def env_int(name: str, default: int, *, minimum: int = 1) -> int:
         raise ValueError(f"{name} must be an integer >= {minimum}, got {raw!r}")
     return value
 
+
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+
+
+def env_flag(name: str, default: bool) -> bool:
+    """Read a boolean setting from the environment.
+
+    Accepts 1/true/yes/on and 0/false/no/off in any case. Anything else is
+    refused rather than read as false: for a security switch, a typo such as
+    ``ture`` silently meaning "off" is the dangerous direction. An empty value
+    counts as unset.
+
+    Raises:
+        ValueError: The value is not one of the accepted words.
+    """
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in _TRUE_WORDS:
+        return True
+    if raw in _FALSE_WORDS:
+        return False
+    raise ValueError(f"{name} must be one of true/false, yes/no, on/off or 1/0, got {raw!r}")
+
+
+# Whether tools/list needs a token too. Off by default (see the module docstring).
+REQUIRE_AUTH_FOR_LIST = env_flag("GATEWAY_REQUIRE_AUTH_FOR_LIST", False)
 
 # Resource limits. Without these the gateway will happily buffer an arbitrarily
 # large body into memory and authorize an arbitrarily long batch -- one
@@ -324,15 +352,18 @@ class Denied(Exception):
 
 
 def authorize(message: dict[str, Any], principal: Principal | None,
-              auth_failure: str | None) -> None:
+              auth_failure: str | None, require_auth_for_list: bool | None = None) -> None:
     """Raise ``Denied`` if ``message`` must not reach the downstream server.
 
     ``principal`` is ``None`` when no usable token was presented; in that case
     ``auth_failure`` explains why, for the log and for the client.
+    ``require_auth_for_list`` defaults to ``REQUIRE_AUTH_FOR_LIST``.
     """
     method = message.get("method")
 
-    needs_auth = REQUIRE_AUTH_FOR_LIST or method not in UNAUTHENTICATED_METHODS
+    if require_auth_for_list is None:
+        require_auth_for_list = REQUIRE_AUTH_FOR_LIST
+    needs_auth = require_auth_for_list or method not in UNAUTHENTICATED_METHODS
     if needs_auth and principal is None:
         raise Denied(
             UNAUTHENTICATED,
@@ -386,11 +417,13 @@ def create_app(
     timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
     max_body_bytes: int = MAX_BODY_BYTES,
     max_batch_size: int = MAX_BATCH_SIZE,
+    require_auth_for_list: bool | None = None,
 ) -> FastAPI:
     """Build the gateway.
 
     ``client`` is injectable so the tests can wire the gateway straight to the
-    downstream ASGI app without binding a port.
+    downstream ASGI app without binding a port. ``require_auth_for_list``
+    defaults to ``GATEWAY_REQUIRE_AUTH_FOR_LIST``.
     """
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -437,6 +470,9 @@ def create_app(
     app.state.client = client
     app.state.max_body_bytes = max_body_bytes
     app.state.max_batch_size = max_batch_size
+    app.state.require_auth_for_list = (
+        REQUIRE_AUTH_FOR_LIST if require_auth_for_list is None else require_auth_for_list
+    )
 
     @app.middleware("http")
     async def correlate(request: Request, call_next):
@@ -530,7 +566,7 @@ def create_app(
                 continue
             try:
                 # Each sub-call in a batch is authorized independently.
-                authorize(message, principal, auth_failure)
+                authorize(message, principal, auth_failure, app.state.require_auth_for_list)
             except Denied as denied:
                 local_responses.append(
                     error_response(message.get("id"), denied.code, denied.message, denied.data)

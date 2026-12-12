@@ -285,3 +285,70 @@ def test_the_gateway_will_not_load_with_a_bad_limit(name):
     )
     assert result.returncode != 0
     assert name in result.stderr
+
+
+# --------------------------------------------------------------------------
+# GATEWAY_REQUIRE_AUTH_FOR_LIST
+# --------------------------------------------------------------------------
+@pytest.fixture
+async def strict_list_client(downstream_app):
+    """A gateway that requires a token for tools/list too."""
+    downstream_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=downstream_app), base_url="http://downstream.internal"
+    )
+    app = gateway.create_app(
+        downstream_url=DOWNSTREAM_URL, client=downstream_client, require_auth_for_list=True
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://gateway.test"
+    ) as gateway_client:
+        async with downstream_client:
+            yield gateway_client
+
+
+async def test_strict_mode_refuses_an_anonymous_tool_listing(strict_list_client, call_log):
+    """With the switch on, discovery without a token is a 401 and never forwarded."""
+    before = call_log.count
+    response = await strict_list_client.post("/mcp", json=listing())
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == -32002
+    assert call_log.count == before
+
+
+async def test_strict_mode_still_lists_tools_for_a_valid_token(strict_list_client, viewer_token):
+    """Any valid role may list tools; strict mode only demands a token."""
+    response = await strict_list_client.post("/mcp", json=listing(), headers=bearer(viewer_token))
+    assert response.status_code == 200
+    assert response.json()["result"]["tools"]
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("true", True), ("TRUE", True), ("1", True), ("yes", True), ("on", True),
+    ("false", False), ("0", False), ("No", False), ("off", False), ("", False),
+])
+def test_env_flag_accepts_the_usual_spellings(monkeypatch, raw, expected):
+    """The common boolean spellings parse; an empty value means the default."""
+    monkeypatch.setenv("GATEWAY_REQUIRE_AUTH_FOR_LIST", raw)
+    assert gateway.env_flag("GATEWAY_REQUIRE_AUTH_FOR_LIST", False) is expected
+
+
+@pytest.mark.parametrize("raw", ["ture", "enabled", "2", "y e s"])
+def test_env_flag_refuses_anything_else(monkeypatch, raw):
+    """A typo must not silently read as false on a security switch."""
+    monkeypatch.setenv("GATEWAY_REQUIRE_AUTH_FOR_LIST", raw)
+    with pytest.raises(ValueError, match="GATEWAY_REQUIRE_AUTH_FOR_LIST"):
+        gateway.env_flag("GATEWAY_REQUIRE_AUTH_FOR_LIST", False)
+
+
+@pytest.mark.parametrize("raw,expected_rc", [("true", 0), ("ture", 1)])
+def test_the_switch_is_read_from_the_environment_at_load(raw, expected_rc):
+    """The module-level default follows the variable, and a bad value stops the load."""
+    env = {**os.environ, "GATEWAY_REQUIRE_AUTH_FOR_LIST": raw}
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway; assert gateway.REQUIRE_AUTH_FOR_LIST is True"],
+        cwd=str(Path(gateway.__file__).parent), env=env, capture_output=True, text=True,
+        timeout=60, check=False,
+    )
+    assert result.returncode == expected_rc, result.stderr
+    if expected_rc:
+        assert "GATEWAY_REQUIRE_AUTH_FOR_LIST" in result.stderr

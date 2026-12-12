@@ -159,7 +159,10 @@ error — which is what an MCP client is actually equipped to parse.
   (`invalid_response`).
 - **`tools/list` is unauthenticated.** Discovery returns static public metadata;
   refusing it breaks every client's bootstrap without protecting anything.
-  Flip `REQUIRE_AUTH_FOR_LIST = True` in `gateway.py` to change this.
+  Set `GATEWAY_REQUIRE_AUTH_FOR_LIST=true` (or pass `require_auth_for_list=True`
+  to `create_app`) to require a token for it too. The variable accepts
+  true/false, yes/no, on/off or 1/0. Any other value stops the gateway from
+  loading, because a typo silently meaning "off" would be the unsafe direction.
 - **The `admin_` prefix check runs on a canonical form of the name** — NFKC,
   then whitespace and invisible format characters (zero-width spaces/joiners,
   bidi controls, BOM) removed, then case-folded — and is still a *prefix*
