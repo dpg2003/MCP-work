@@ -260,6 +260,11 @@ error — which is what an MCP client is actually equipped to parse.
 - **Bounded downstream pool** (`GATEWAY_MAX_CONNECTIONS` / `GATEWAY_MAX_KEEPALIVE`,
   default 100/20), so a burst surfaces as queuing rather than exhausting file
   descriptors.
+- **Downstream URL is checked at startup.** `DOWNSTREAM_URL` (default
+  `http://127.0.0.1:9001/mcp`) must be an absolute `http://` or `https://` URL
+  with a host. A value such as `localhost:9001/mcp` used to load and then fail
+  every request with a 502; now the gateway refuses to start, and the error
+  names the variable without repeating its value, which may hold credentials.
 - **Downstream deadline** (`GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS`, default 5).
   A downstream call that takes longer is abandoned and the client gets a prompt
   502 with `"reason": "timeout"`, so a hung tool server cannot hold connections

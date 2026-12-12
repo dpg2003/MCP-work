@@ -45,6 +45,7 @@ import os
 import re
 import unicodedata
 import uuid
+from urllib.parse import urlsplit
 from contextvars import ContextVar
 from contextlib import asynccontextmanager
 from typing import Any
@@ -440,6 +441,26 @@ def authorize(message: dict[str, Any], principal: Principal | None,
         )
 
 
+def validate_downstream_url(url: str) -> str:
+    """Return ``url`` if it is an absolute http(s) URL with a host.
+
+    Without this a value such as ``localhost:9001/mcp`` (no scheme) loaded
+    fine and then turned every forwarded request into a 502, with nothing at
+    startup to say why. The error names the setting but never echoes the
+    value, which may carry credentials.
+
+    Raises:
+        ValueError: The URL is not http or https, or has no host.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(
+            "DOWNSTREAM_URL must be an absolute http:// or https:// URL with a host "
+            f"(got scheme {parts.scheme!r}, host {'present' if parts.hostname else 'missing'})"
+        )
+    return url
+
+
 # --------------------------------------------------------------------------
 # App
 # --------------------------------------------------------------------------
@@ -503,8 +524,9 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.state.downstream_url = downstream_url or os.environ.get(
-        "DOWNSTREAM_URL", DEFAULT_DOWNSTREAM_URL
+    # An empty DOWNSTREAM_URL counts as unset, like the other settings.
+    app.state.downstream_url = validate_downstream_url(
+        downstream_url or os.environ.get("DOWNSTREAM_URL", "").strip() or DEFAULT_DOWNSTREAM_URL
     )
     app.state.timeout_seconds = timeout_seconds
     app.state.injected_client = client

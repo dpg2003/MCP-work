@@ -325,6 +325,50 @@ def test_the_gateway_will_not_load_with_a_bad_limit(name):
 
 
 # --------------------------------------------------------------------------
+# DOWNSTREAM_URL
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("url", [
+    "localhost:9001/mcp", "127.0.0.1:9001/mcp", "/mcp", "ftp://tools.internal/mcp",
+    "http:///mcp", "file:///etc/passwd", "ftp://svc:hunter2@tools.internal/mcp",
+])
+def test_an_unusable_downstream_url_is_refused_without_echoing_it(url):
+    """No scheme, a non-http scheme or no host is refused by name; the value itself is never repeated."""
+    with pytest.raises(ValueError, match="DOWNSTREAM_URL") as caught:
+        gateway.create_app(downstream_url=url)
+    assert "hunter2" not in str(caught.value)
+    assert "tools.internal" not in str(caught.value)
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:9001/mcp", "https://tools.internal/mcp", "http://[::1]:9001/mcp",
+])
+def test_a_usable_downstream_url_is_kept(url):
+    """http and https URLs with a host, IPv6 included, pass through unchanged."""
+    assert gateway.create_app(downstream_url=url).state.downstream_url == url
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("", gateway.DEFAULT_DOWNSTREAM_URL), ("  ", gateway.DEFAULT_DOWNSTREAM_URL),
+    (" https://tools.internal/mcp ", "https://tools.internal/mcp"),
+])
+def test_the_downstream_url_comes_from_the_environment(monkeypatch, raw, expected):
+    """An empty variable means the default; a set one is used, trimmed."""
+    monkeypatch.setenv("DOWNSTREAM_URL", raw)
+    assert gateway.create_app().state.downstream_url == expected
+
+
+def test_the_gateway_will_not_load_with_a_bad_downstream_url():
+    """``uvicorn gateway:app`` builds the app at import, so a bad URL stops it at startup."""
+    env = {**os.environ, "DOWNSTREAM_URL": "localhost:9001/mcp"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway"], cwd=str(Path(gateway.__file__).parent),
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode != 0
+    assert "DOWNSTREAM_URL" in result.stderr
+
+
+# --------------------------------------------------------------------------
 # GATEWAY_REQUIRE_AUTH_FOR_LIST
 # --------------------------------------------------------------------------
 @pytest.fixture
