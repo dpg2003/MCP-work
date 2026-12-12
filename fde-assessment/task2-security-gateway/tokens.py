@@ -42,8 +42,9 @@ KNOWN_ROLES = frozenset({ADMIN_ROLE, VIEWER_ROLE})
 
 DEFAULT_TTL_SECONDS = 3600
 
-# A leaked token is only as bad as its remaining lifetime, and nothing else
-# (no revocation list) can cut that short. So verify() refuses any token whose
+# A leaked token is only as bad as its remaining lifetime. The only ways to cut
+# that short are blunt (revoking the whole subject in revocation.py, or rotating
+# the secret), so verify() refuses any token whose
 # signed lifetime (exp - iat) exceeds a day, even one with a valid signature,
 # and issue() refuses to mint one. A small allowance covers issuer/verifier
 # clock skew for tokens that claim to be issued slightly in the future.

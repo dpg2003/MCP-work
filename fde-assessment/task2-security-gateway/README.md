@@ -11,10 +11,12 @@ downstream server is never contacted.
 | --- | --- |
 | `gateway.py` | The proxy: parsing, authorization, forwarding, upstream-error sanitisation. Entry point. |
 | `tokens.py` | HMAC-signed bearer tokens — issue, verify, header parsing. Run as a script (`python tokens.py [role] [subject]`) it mints a token. |
+| `revocation.py` | Per-subject token revocation from a file that reloads on change (`GATEWAY_REVOCATION_FILE`) |
 | `downstream.py` | Mock MCP server with a call log and failure injection |
 | `tests/conftest.py` | Wires the gateway to the mock downstream over an in-process ASGI transport |
 | `tests/test_gateway.py` | Policy, auth failures, malformed payloads, batches, downstream failures |
-| `tests/test_hardening.py` | Body-size and batch-size caps |
+| `tests/test_hardening.py` | Body-size and batch-size caps, settings validation, `tools/list` auth switch, key rotation |
+| `tests/test_revocation.py` | Revocation file parsing, live reload, and refusal through the gateway |
 | `tests/test_tokens.py` | The token scheme itself |
 | `tests/test_correlation.py` | Request ids: generated or honoured, forwarded downstream, on every log line |
 
@@ -112,7 +114,7 @@ JWT-shaped, deliberately **not** JWT:
   everything downstream of it consumes a `Principal`.
 
 Claims: `sub`, `role`, `iat`, `exp`. Expiry is enforced (exclusive bound: a token
-is dead *at* `exp`). There is no revocation list, so lifetime is capped too:
+is dead *at* `exp`). Revocation is per subject, not per token (see below), so lifetime is capped too:
 `verify()` rejects any token whose signed `exp - iat` exceeds
 `MAX_TTL_SECONDS` (24 h), or whose `iat` is missing or more than 60 s in the
 future, even when the signature is valid; `issue()` refuses to mint such a
@@ -128,6 +130,24 @@ expired, and you can unset `GATEWAY_TOKEN_SECRET_PREVIOUS`. The previous secret
 needs at least 32 bytes too, and the gateway refuses to start if it is shorter.
 To cut off old tokens *immediately* after a leak, rotate without setting the
 previous secret.
+
+### Revoking one subject
+
+Rotation logs everyone out. To cut off a single identity (a leaked token, or
+someone who has left), list its subject in a file and point
+`GATEWAY_REVOCATION_FILE` at it:
+
+```text
+# one subject per line; blank lines and '#' comments are ignored
+leaver@example.com
+```
+
+Tokens for a listed subject are refused with `401`, reason `token revoked`, and
+nothing is forwarded. The file is re-read when its modification time or size
+changes, so edits apply on the next request without a restart, and deleting a
+line reinstates that subject. A configured file that is missing at startup
+stops the gateway. If it disappears later, the last loaded list stays in force
+and a warning is logged.
 
 ## Policy
 

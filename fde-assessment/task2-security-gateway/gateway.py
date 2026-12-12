@@ -52,6 +52,7 @@ import httpx
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
+from revocation import RevocationList
 from tokens import (
     ADMIN_ROLE,
     InvalidToken,
@@ -424,12 +425,14 @@ def create_app(
     max_body_bytes: int = MAX_BODY_BYTES,
     max_batch_size: int = MAX_BATCH_SIZE,
     require_auth_for_list: bool | None = None,
+    revocation_file: str | None = None,
 ) -> FastAPI:
     """Build the gateway.
 
     ``client`` is injectable so the tests can wire the gateway straight to the
     downstream ASGI app without binding a port. ``require_auth_for_list``
-    defaults to ``GATEWAY_REQUIRE_AUTH_FOR_LIST``.
+    defaults to ``GATEWAY_REQUIRE_AUTH_FOR_LIST``, and ``revocation_file`` to
+    ``GATEWAY_REVOCATION_FILE`` (see ``revocation.py``).
     """
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -443,8 +446,14 @@ def create_app(
         Raises:
             SecretNotConfigured: ``GATEWAY_TOKEN_SECRET`` is missing or too short,
                 or ``GATEWAY_TOKEN_SECRET_PREVIOUS`` is set but too short.
+            OSError: A revocation file is configured but cannot be read.
         """
         verification_secrets()
+        # Loaded here, not in create_app, for the same reason as the secret: a
+        # missing file stops uvicorn without breaking a plain import.
+        app.state.revocations = (
+            RevocationList(revocation_file) if revocation_file else RevocationList.from_env()
+        )
         if app.state.client is None:
             app.state.client = httpx.AsyncClient(
                 timeout=app.state.timeout_seconds,
@@ -477,6 +486,7 @@ def create_app(
     app.state.client = client
     app.state.max_body_bytes = max_body_bytes
     app.state.max_batch_size = max_batch_size
+    app.state.revocations = None
     app.state.require_auth_for_list = (
         REQUIRE_AUTH_FOR_LIST if require_auth_for_list is None else require_auth_for_list
     )
@@ -535,6 +545,13 @@ def create_app(
             principal = parse_authorization_header(auth_header)
         except InvalidToken as exc:
             auth_failure = str(exc)
+        revocations: RevocationList | None = app.state.revocations
+        if principal is not None and revocations is not None \
+                and revocations.is_revoked(principal.subject):
+            logger.warning(
+                "request_id=%s refused revoked subject=%r", current_request_id(), principal.subject
+            )
+            principal, auth_failure = None, "token revoked"
 
         is_batch = isinstance(payload, list)
         messages = payload if is_batch else [payload]
