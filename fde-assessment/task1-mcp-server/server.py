@@ -105,7 +105,7 @@ TOOLS: list[types.Tool] = [
         title="Trigger refund",
         description=(
             "Issue a refund against a customer account. Requires a positive finite "
-            "amount and a reason of at least 10 non-whitespace characters."
+            "amount and a reason of at least 10 visible characters."
         ),
         input_schema=json_schema_for(TriggerRefundInput),
     ),

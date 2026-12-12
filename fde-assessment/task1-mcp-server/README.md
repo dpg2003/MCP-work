@@ -66,7 +66,7 @@ and hand the oldest to the next test. On four cores the suite runs in about
 | Tool | Inputs | Rules |
 | --- | --- | --- |
 | `get_customer_record` | `customer_id` | `^CUST-[A-Za-z0-9]{5}$` |
-| `trigger_refund` | `customer_id`, `amount`, `reason` | id as above; `0 < amount <= 1_000_000` and finite; `reason` 10–2000 chars **after trimming** |
+| `trigger_refund` | `customer_id`, `amount`, `reason` | id as above; `0 < amount <= 1_000_000` and finite; `reason` 10–2000 chars **after trimming**, at least 10 of them visible, no control characters except tab and line breaks |
 
 ## Error codes
 
@@ -130,6 +130,13 @@ otherwise.
 - **Whitespace-only `reason`.** Rejected. The 10-character minimum is applied to
   the *trimmed* string, and the trimmed value is what gets stored. The minimum
   exists to force an auditable justification, and whitespace carries none.
+- **Invisible or control characters in `reason`.** Zero-width spaces and
+  joiners, the word joiner, BOM and soft hyphen do not count toward the minimum,
+  so twelve U+200B are rejected like spaces; they are still stored where they
+  appear, so an emoji built with joiners survives intact. Control characters
+  (escape sequences, NUL, bell, backspace, C1 controls) are rejected outright:
+  the reason lands in an audit record, and they would corrupt or disguise it.
+  Tab and line breaks are allowed.
 - **Extra arguments.** `extra="forbid"`. An unexpected key is a `-32602`, not a
   silent drop — fail closed.
 - **Type coercion.** `strict=True`. `"12.50"` is not a float and `true` is not a

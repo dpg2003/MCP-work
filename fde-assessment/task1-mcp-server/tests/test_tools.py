@@ -205,6 +205,45 @@ def test_whitespace_only_reason_is_rejected(client):
     assert err["data"]["errors"][0]["field"] == "reason"
 
 
+@pytest.mark.parametrize(
+    "reason",
+    ["\u200b" * 12, "abcdefghi\u200b", "\ufeff" + "\u2060" * 10, "ab\u00adcd\u200cef\u200dgh\u200bi"],
+    ids=["zero-width-only", "nine-visible-plus-one-invisible", "bom-and-word-joiners", "nine-visible-interleaved"],
+)
+def test_invisible_characters_do_not_count_toward_the_minimum(client, reason):
+    """A reason padded out with characters nobody can see is as empty as one padded with spaces."""
+    err = error(
+        client.call_tool("trigger_refund", {"customer_id": VALID_ID, "amount": 1.0, "reason": reason})
+    )
+    assert err["code"] == INVALID_PARAMS
+    assert err["data"]["errors"][0]["field"] == "reason"
+
+
+@pytest.mark.parametrize(
+    "reason",
+    ["\x1b[2J\x1b[Hrefund approved by manager", "refund\x00approved by manager",
+     "refund approved by manager\x07", "\x7frefund approved by manager",
+     "refund \x85approved by manager", "refund\x08\x08\x08approved ok"],
+    ids=["ansi-escape", "nul", "bell", "delete", "c1-next-line", "backspace"],
+)
+def test_control_characters_in_a_reason_are_rejected(client, reason):
+    """Escape sequences, NUL and other controls never reach the stored refund record."""
+    err = error(
+        client.call_tool("trigger_refund", {"customer_id": VALID_ID, "amount": 1.0, "reason": reason})
+    )
+    assert err["code"] == INVALID_PARAMS
+    assert err["data"]["errors"][0]["field"] == "reason"
+
+
+def test_tabs_line_breaks_and_joined_emoji_are_kept(client):
+    """Ordinary multi-line text, and an emoji built with zero-width joiners, are stored unchanged."""
+    reason = "Duplicate charge.\r\nCustomer called twice:\tsee ticket \U0001F468\u200d\U0001F469\u200d\U0001F467"
+    result = payload(
+        client.call_tool("trigger_refund", {"customer_id": VALID_ID, "amount": 1.0, "reason": reason})
+    )
+    assert result["reason"] == reason
+
+
 def test_padded_reason_is_trimmed_before_storing(client):
     """The stored reason is the trimmed value, so padding cannot be used to pad out the length requirement or the audit record."""
     result = payload(
