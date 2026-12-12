@@ -11,7 +11,7 @@ import fake_upstream
 from app import create_app
 from conftest import live_server
 from providers import ProviderRateLimited, ProviderTimeout, StubProvider
-from rate_limiter import RateLimiter
+from rate_limiter import Decision, RateLimiter
 from router import ModelRouter
 from tokens_estimate import estimate_tokens
 
@@ -260,6 +260,21 @@ async def test_every_error_path_shares_one_shape(client, gateway, providers):
     shapes = {tuple(sorted(r.json()["error"])) for r in responses}
     assert shapes == {tuple(sorted(ERROR_KEYS))}
     assert {r.status_code for r in responses} == {400, 401, 429, 502}
+
+
+async def test_an_admitted_request_without_a_reservation_is_refused(client, gateway, providers):
+    """An admission bug that admits without reserving must not route uncharged tokens."""
+    async def admitted_without_reservation(tenant, estimated, quota):
+        """Admit the request but, as a bug would, hand back no reservation."""
+        return Decision(allowed=True, tenant=tenant, requested_tokens=estimated,
+                        used_tokens=estimated, limit_tokens=10_000, reservation_id=None)
+
+    gateway.state.admission.try_consume = admitted_without_reservation
+    response = await complete(client)
+    assert response.status_code == 500
+    assert_standard_error(response, "internal_error")
+    assert [provider.call_count for provider in providers] == [0, 0]
+    assert gateway.state.concurrency.in_flight("tenant-acme") == 0
 
 
 async def test_unexpected_internal_exception_is_sanitized(client, providers):

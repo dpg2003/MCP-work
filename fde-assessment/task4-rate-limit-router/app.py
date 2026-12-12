@@ -370,13 +370,22 @@ def create_app(
                     },
                     request_id=request_id,
                 )
+            reservation_id = decision.reservation_id
+            if reservation_id is None:
+                # An admitted request always holds a reservation; without one
+                # there is nothing to release or reconcile, so refuse rather
+                # than route a request whose tokens would never be charged.
+                raise GatewayError(
+                    INTERNAL_ERROR, request_id=request_id,
+                    internal_detail="admission allowed a request without a reservation",
+                )
 
             try:
                 routed = await app.state.router.complete(body.prompt, body.max_tokens, request_id)
             except GatewayError:
                 # The request never produced tokens; give the budget back rather
                 # than charging a tenant for an outage that was not their fault.
-                await admission.release(decision.reservation_id)
+                await admission.release(reservation_id)
                 raise
             except asyncio.CancelledError:
                 # The client disconnected or the server is shutting down while
@@ -384,20 +393,20 @@ def create_app(
                 # Exception, so the handler below never saw it and the estimate
                 # stayed charged for the rest of the window. Shielded so a
                 # second cancellation cannot interrupt the release itself.
-                await asyncio.shield(admission.release(decision.reservation_id))
+                await asyncio.shield(admission.release(reservation_id))
                 raise
             except Exception as exc:
                 # A bug, not a provider failure. Caught here rather than left to the
                 # framework's handler so the reservation is still released, and so
                 # the client gets the gateway's own error shape either way.
-                await admission.release(decision.reservation_id)
+                await admission.release(reservation_id)
                 logger.exception("request_id=%s unexpected routing failure", request_id)
                 raise GatewayError(
                     INTERNAL_ERROR, request_id=request_id, internal_detail=f"{type(exc).__name__}"
                 ) from exc
 
             window_tokens = await admission.reconcile(
-                decision.reservation_id, routed.completion.tokens_used, tenant
+                reservation_id, routed.completion.tokens_used, tenant
             )
 
             payload: dict[str, Any] = {

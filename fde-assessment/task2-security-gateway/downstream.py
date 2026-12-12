@@ -13,7 +13,7 @@ Failure injection knobs let the gateway's upstream-error handling be tested:
 from __future__ import annotations
 
 import asyncio
-from typing import Any
+from typing import Any, TypedDict
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
@@ -64,7 +64,7 @@ class CallLog:
     def __init__(self) -> None:
         """Start with an empty log."""
         self.requests: list[dict[str, Any]] = []
-        self.tool_calls: list[str] = []
+        self.tool_calls: list[str | None] = []  # None: a call that named no tool
         # X-Request-Id of each request, in the same order as ``requests``.
         self.request_ids: list[str | None] = []
 
@@ -85,8 +85,15 @@ class CallLog:
 
 CALL_LOG = CallLog()
 
+class FailureMode(TypedDict):
+    """Injected failure: ``mode`` is "none", "error" or "garbage"; ``delay_seconds`` precedes it."""
+
+    mode: str
+    delay_seconds: float
+
+
 # Failure injection state.
-FAILURE = {"mode": "none", "delay_seconds": 0.0}
+FAILURE: FailureMode = {"mode": "none", "delay_seconds": 0.0}
 
 
 def _error(request_id: Any, code: int, message: str) -> dict[str, Any]:
