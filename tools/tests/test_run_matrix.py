@@ -112,7 +112,7 @@ def test_spawned_processes_use_the_interpreter_running_the_matrix(tmp_path):
         [str(other_python), "-c",
          f"import sys; sys.path.insert(0, {str(harness_dir)!r}); import _harness; "
          "print(_harness.PYTHON == sys.executable, _harness.PYTHON)"],
-        capture_output=True, text=True, timeout=60,
+        capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.split()[0] == "True", result.stdout

@@ -55,12 +55,19 @@ The suite spawns `server.py` as a real subprocess and speaks raw JSON-RPC over
 the pipe — no in-process shortcuts — so every assertion is about bytes that
 actually crossed the transport.
 
+Every test gets a server process of its own. Each costs about 0.6 s of CPU to
+start, nearly all of it importing the MCP SDK and pydantic, so the fixtures keep
+a few untouched servers starting in the background (one per core, up to four)
+and hand the oldest to the next test. Measured on four cores when the pool
+was added (62 tests): 21 s instead of 51 s. `MCP_TEST_SERVER_POOL=0` starts
+each server on demand.
+
 ## Tools
 
 | Tool | Inputs | Rules |
 | --- | --- | --- |
 | `get_customer_record` | `customer_id` | `^CUST-[A-Za-z0-9]{5}$` |
-| `trigger_refund` | `customer_id`, `amount`, `reason` | id as above; `0 < amount <= 1_000_000` and finite; `reason` 10–2000 chars **after trimming** |
+| `trigger_refund` | `customer_id`, `amount`, `reason` | id as above; `0 < amount <= 1_000_000` and finite; `reason` 10–2000 chars **after trimming**, at least 10 of them visible, no control characters except tab and line breaks |
 
 ## Error codes
 
@@ -124,6 +131,13 @@ otherwise.
 - **Whitespace-only `reason`.** Rejected. The 10-character minimum is applied to
   the *trimmed* string, and the trimmed value is what gets stored. The minimum
   exists to force an auditable justification, and whitespace carries none.
+- **Invisible or control characters in `reason`.** Zero-width spaces and
+  joiners, the word joiner, BOM and soft hyphen do not count toward the minimum,
+  so twelve U+200B are rejected like spaces; they are still stored where they
+  appear, so an emoji built with joiners survives intact. Control characters
+  (escape sequences, NUL, bell, backspace, C1 controls) are rejected outright:
+  the reason lands in an audit record, and they would corrupt or disguise it.
+  Tab and line breaks are allowed.
 - **Extra arguments.** `extra="forbid"`. An unexpected key is a `-32602`, not a
   silent drop — fail closed.
 - **Type coercion.** `strict=True`. `"12.50"` is not a float and `true` is not a

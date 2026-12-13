@@ -6,7 +6,8 @@ Policy
                 without a token. Discovery is not privileged: the tool list is
                 static public metadata, and refusing it would break every
                 client's bootstrap without protecting anything. (Documented
-                decision; flip ``REQUIRE_AUTH_FOR_LIST`` to change it.)
+                decision; set ``GATEWAY_REQUIRE_AUTH_FOR_LIST=true`` to
+                require a token for it too.)
 
 ``tools/call``  Requires a valid bearer token. If ``params.name`` starts with
                 ``admin_`` the principal's role must be exactly ``admin``.
@@ -39,19 +40,28 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import unicodedata
 import uuid
+from urllib.parse import urlsplit
 from contextvars import ContextVar
 from contextlib import asynccontextmanager
 from typing import Any
 
 import httpx
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
-from tokens import ADMIN_ROLE, InvalidToken, Principal, get_secret, parse_authorization_header
+from revocation import RevocationList
+from tokens import (
+    ADMIN_ROLE,
+    InvalidToken,
+    Principal,
+    parse_authorization_header,
+    verification_secrets,
+)
 
 logger = logging.getLogger("fde.gateway")
 
@@ -101,19 +111,93 @@ def current_request_id() -> str:
     return _CURRENT_REQUEST_ID.get()
 
 
-REQUIRE_AUTH_FOR_LIST = False
 UNAUTHENTICATED_METHODS = frozenset({"tools/list"})
+
+
+def env_int(name: str, default: int, *, minimum: int = 1) -> int:
+    """Read an integer setting from the environment, refusing values that cannot work.
+
+    A bare ``int(os.environ.get(...))`` accepted ``0`` and negatives:
+    ``GATEWAY_MAX_BODY_BYTES=0`` turned every request into a 413 and
+    ``GATEWAY_MAX_BATCH_SIZE=0`` every batch, with nothing in the log to say
+    why. A non-integer crashed the import with a ``ValueError`` that did not
+    name the variable. An empty value counts as unset.
+
+    Raises:
+        ValueError: The value is not an integer, or is below ``minimum``.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = int(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be an integer, got {raw!r}") from None
+    if value < minimum:
+        raise ValueError(f"{name} must be an integer >= {minimum}, got {raw!r}")
+    return value
+
+
+def env_seconds(name: str, default: float) -> float:
+    """Read a duration in seconds from the environment, refusing values that cannot work.
+
+    Zero fails every downstream call before it starts, a negative value means
+    nothing, and NaN or infinity would mean no deadline at all, which is how a
+    hung downstream ties up a gateway worker. An empty value counts as unset.
+
+    Raises:
+        ValueError: The value is not a finite number above zero.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        value = float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number of seconds, got {raw!r}") from None
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError(f"{name} must be a finite number of seconds above 0, got {raw!r}")
+    return value
+
+
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+
+
+def env_flag(name: str, default: bool) -> bool:
+    """Read a boolean setting from the environment.
+
+    Accepts 1/true/yes/on and 0/false/no/off in any case. Anything else is
+    refused rather than read as false: for a security switch, a typo such as
+    ``ture`` silently meaning "off" is the dangerous direction. An empty value
+    counts as unset.
+
+    Raises:
+        ValueError: The value is not one of the accepted words.
+    """
+    raw = os.environ.get(name, "").strip().lower()
+    if not raw:
+        return default
+    if raw in _TRUE_WORDS:
+        return True
+    if raw in _FALSE_WORDS:
+        return False
+    raise ValueError(f"{name} must be one of true/false, yes/no, on/off or 1/0, got {raw!r}")
+
+
+# Whether tools/list needs a token too. Off by default (see the module docstring).
+REQUIRE_AUTH_FOR_LIST = env_flag("GATEWAY_REQUIRE_AUTH_FOR_LIST", False)
 
 # Resource limits. Without these the gateway will happily buffer an arbitrarily
 # large body into memory and authorize an arbitrarily long batch -- one
 # unauthenticated request is then enough to exhaust a worker.
-MAX_BODY_BYTES = int(os.environ.get("GATEWAY_MAX_BODY_BYTES", 1024 * 1024))
-MAX_BATCH_SIZE = int(os.environ.get("GATEWAY_MAX_BATCH_SIZE", 100))
+MAX_BODY_BYTES = env_int("GATEWAY_MAX_BODY_BYTES", 1024 * 1024)
+MAX_BATCH_SIZE = env_int("GATEWAY_MAX_BATCH_SIZE", 100)
 
 # Bound the downstream connection pool so a burst cannot exhaust file
 # descriptors, and so backpressure surfaces as queuing rather than collapse.
-MAX_DOWNSTREAM_CONNECTIONS = int(os.environ.get("GATEWAY_MAX_CONNECTIONS", 100))
-MAX_KEEPALIVE_CONNECTIONS = int(os.environ.get("GATEWAY_MAX_KEEPALIVE", 20))
+MAX_DOWNSTREAM_CONNECTIONS = env_int("GATEWAY_MAX_CONNECTIONS", 100)
+MAX_KEEPALIVE_CONNECTIONS = env_int("GATEWAY_MAX_KEEPALIVE", 20, minimum=0)
 
 PAYLOAD_TOO_LARGE = -32600
 PARSE_ERROR = -32700
@@ -125,6 +209,8 @@ UPSTREAM_ERROR = -32003
 
 DEFAULT_DOWNSTREAM_URL = "http://127.0.0.1:9001/mcp"
 DEFAULT_TIMEOUT_SECONDS = 5.0
+# Deadline for each downstream call; past it the client gets a prompt 502.
+DOWNSTREAM_TIMEOUT_SECONDS = env_seconds("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", DEFAULT_TIMEOUT_SECONDS)
 
 
 # --------------------------------------------------------------------------
@@ -175,6 +261,41 @@ def parse_request_body(raw: bytes) -> Any:
     except UnicodeError as exc:
         raise ValueError("JSON string is not valid Unicode") from exc
     return payload
+
+
+CHALLENGE = 'Bearer realm="mcp-gateway"'
+
+
+def _presents_bearer_token(header: str | None) -> bool:
+    """Whether ``header`` carries a non-empty bearer credential.
+
+    RFC 6750 section 3.1 separates the two 401 cases. A request with no
+    credentials (or a scheme this server does not use) gets a bare challenge,
+    so the client knows to authenticate. A bearer token that fails
+    verification gets ``error="invalid_token"``, so the client knows to
+    refresh or re-mint it instead of retrying the same one.
+    """
+    if not header:
+        return False
+    scheme, _, credentials = header.partition(" ")
+    return scheme.lower() == "bearer" and bool(credentials.strip())
+
+
+def www_authenticate(header: str | None) -> str:
+    """The ``WWW-Authenticate`` value for a 401 caused by ``header``."""
+    if _presents_bearer_token(header):
+        return f'{CHALLENGE}, error="invalid_token"'
+    return CHALLENGE
+
+
+def _is_notification(message: dict[str, Any]) -> bool:
+    """Whether ``message`` is a JSON-RPC notification: a request with no ``id``.
+
+    JSON-RPC 2.0 forbids answering notifications, and MCP's Streamable HTTP
+    transport acknowledges a POST of only notifications with HTTP 202 and an
+    empty body. ``"id": null`` is still a request, so presence is what counts.
+    """
+    return "id" not in message
 
 
 def _looks_like_request(message: Any) -> bool:
@@ -264,15 +385,18 @@ class Denied(Exception):
 
 
 def authorize(message: dict[str, Any], principal: Principal | None,
-              auth_failure: str | None) -> None:
+              auth_failure: str | None, require_auth_for_list: bool | None = None) -> None:
     """Raise ``Denied`` if ``message`` must not reach the downstream server.
 
     ``principal`` is ``None`` when no usable token was presented; in that case
     ``auth_failure`` explains why, for the log and for the client.
+    ``require_auth_for_list`` defaults to ``REQUIRE_AUTH_FOR_LIST``.
     """
     method = message.get("method")
 
-    needs_auth = REQUIRE_AUTH_FOR_LIST or method not in UNAUTHENTICATED_METHODS
+    if require_auth_for_list is None:
+        require_auth_for_list = REQUIRE_AUTH_FOR_LIST
+    needs_auth = require_auth_for_list or method not in UNAUTHENTICATED_METHODS
     if needs_auth and principal is None:
         raise Denied(
             UNAUTHENTICATED,
@@ -317,20 +441,44 @@ def authorize(message: dict[str, Any], principal: Principal | None,
         )
 
 
+def validate_downstream_url(url: str) -> str:
+    """Return ``url`` if it is an absolute http(s) URL with a host.
+
+    Without this a value such as ``localhost:9001/mcp`` (no scheme) loaded
+    fine and then turned every forwarded request into a 502, with nothing at
+    startup to say why. The error names the setting but never echoes the
+    value, which may carry credentials.
+
+    Raises:
+        ValueError: The URL is not http or https, or has no host.
+    """
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(
+            "DOWNSTREAM_URL must be an absolute http:// or https:// URL with a host "
+            f"(got scheme {parts.scheme!r}, host {'present' if parts.hostname else 'missing'})"
+        )
+    return url
+
+
 # --------------------------------------------------------------------------
 # App
 # --------------------------------------------------------------------------
 def create_app(
     downstream_url: str | None = None,
     client: httpx.AsyncClient | None = None,
-    timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    timeout_seconds: float = DOWNSTREAM_TIMEOUT_SECONDS,
     max_body_bytes: int = MAX_BODY_BYTES,
     max_batch_size: int = MAX_BATCH_SIZE,
+    require_auth_for_list: bool | None = None,
+    revocation_file: str | None = None,
 ) -> FastAPI:
     """Build the gateway.
 
     ``client`` is injectable so the tests can wire the gateway straight to the
-    downstream ASGI app without binding a port.
+    downstream ASGI app without binding a port. ``require_auth_for_list``
+    defaults to ``GATEWAY_REQUIRE_AUTH_FOR_LIST``, and ``revocation_file`` to
+    ``GATEWAY_REVOCATION_FILE`` (see ``revocation.py``).
     """
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -342,9 +490,16 @@ def create_app(
         uvicorn exit instead of serving, without breaking a plain import.
 
         Raises:
-            SecretNotConfigured: ``GATEWAY_TOKEN_SECRET`` is missing or too short.
+            SecretNotConfigured: ``GATEWAY_TOKEN_SECRET`` is missing or too short,
+                or ``GATEWAY_TOKEN_SECRET_PREVIOUS`` is set but too short.
+            OSError: A revocation file is configured but cannot be read.
         """
-        get_secret()
+        verification_secrets()
+        # Loaded here, not in create_app, for the same reason as the secret: a
+        # missing file stops uvicorn without breaking a plain import.
+        app.state.revocations = (
+            RevocationList(revocation_file) if revocation_file else RevocationList.from_env()
+        )
         if app.state.client is None:
             app.state.client = httpx.AsyncClient(
                 timeout=app.state.timeout_seconds,
@@ -369,14 +524,19 @@ def create_app(
         redoc_url=None,
         openapi_url=None,
     )
-    app.state.downstream_url = downstream_url or os.environ.get(
-        "DOWNSTREAM_URL", DEFAULT_DOWNSTREAM_URL
+    # An empty DOWNSTREAM_URL counts as unset, like the other settings.
+    app.state.downstream_url = validate_downstream_url(
+        downstream_url or os.environ.get("DOWNSTREAM_URL", "").strip() or DEFAULT_DOWNSTREAM_URL
     )
     app.state.timeout_seconds = timeout_seconds
     app.state.injected_client = client
     app.state.client = client
     app.state.max_body_bytes = max_body_bytes
     app.state.max_batch_size = max_batch_size
+    app.state.revocations = None
+    app.state.require_auth_for_list = (
+        REQUIRE_AUTH_FOR_LIST if require_auth_for_list is None else require_auth_for_list
+    )
 
     @app.middleware("http")
     async def correlate(request: Request, call_next):
@@ -427,10 +587,18 @@ def create_app(
         # connection, not of an individual message in a batch.
         principal: Principal | None = None
         auth_failure: str | None = None
+        auth_header = request.headers.get("authorization")
         try:
-            principal = parse_authorization_header(request.headers.get("authorization"))
+            principal = parse_authorization_header(auth_header)
         except InvalidToken as exc:
             auth_failure = str(exc)
+        revocations: RevocationList | None = app.state.revocations
+        if principal is not None and revocations is not None \
+                and revocations.is_revoked(principal.subject):
+            logger.warning(
+                "request_id=%s refused revoked subject=%r", current_request_id(), principal.subject
+            )
+            principal, auth_failure = None, "token revoked"
 
         is_batch = isinstance(payload, list)
         messages = payload if is_batch else [payload]
@@ -469,7 +637,7 @@ def create_app(
                 continue
             try:
                 # Each sub-call in a batch is authorized independently.
-                authorize(message, principal, auth_failure)
+                authorize(message, principal, auth_failure, app.state.require_auth_for_list)
             except Denied as denied:
                 local_responses.append(
                     error_response(message.get("id"), denied.code, denied.message, denied.data)
@@ -481,7 +649,7 @@ def create_app(
 
         headers = {}
         if http_status == 401:
-            headers["WWW-Authenticate"] = 'Bearer realm="mcp-gateway"'
+            headers["WWW-Authenticate"] = www_authenticate(auth_header)
 
         if not forward:
             body: Any = local_responses if is_batch else (local_responses[0] if local_responses else [])
@@ -489,6 +657,11 @@ def create_app(
 
         try:
             upstream = await _forward(app, forward if is_batch else forward[0])
+            if upstream is _NO_CONTENT and not all(_is_notification(m) for m in forward):
+                # A request with an id must be answered; silence is a broken server.
+                raise _UpstreamFailure(
+                    "invalid_response", "downstream sent no body for a request that needs one"
+                )
         except _UpstreamFailure as failure:
             # One sanitized error. The upstream's own body never reaches the client.
             logger.error(
@@ -501,6 +674,13 @@ def create_app(
             ]
             body = local_responses + errors if is_batch else errors[0]
             return JSONResponse(body, status_code=502)
+
+        if upstream is _NO_CONTENT:
+            # Only notifications were forwarded and none of them gets an answer.
+            # Locally rejected messages in the same batch still do.
+            if is_batch and local_responses:
+                return JSONResponse(local_responses, status_code=200)
+            return Response(status_code=202)
 
         if is_batch:
             upstream_list = upstream if isinstance(upstream, list) else [upstream]
@@ -525,8 +705,17 @@ class _UpstreamFailure(Exception):
         self.internal_detail = internal_detail
 
 
+# Returned by ``_forward`` when the downstream acknowledged without a body.
+_NO_CONTENT = object()
+
+
 async def _forward(app: FastAPI, payload: Any) -> Any:
-    """POST ``payload`` downstream and return its decoded JSON-RPC body."""
+    """POST ``payload`` downstream and return its decoded JSON-RPC body.
+
+    Returns ``_NO_CONTENT`` for a 202/204 or an empty (or ``null``) body, which
+    is how an MCP server acknowledges notifications. The caller decides
+    whether that is acceptable for what it forwarded.
+    """
     client: httpx.AsyncClient = app.state.client
     try:
         response = await client.post(
@@ -546,10 +735,14 @@ async def _forward(app: FastAPI, payload: Any) -> Any:
         raise _UpstreamFailure(
             "bad_status", f"downstream returned {response.status_code}: {response.text[:500]!r}"
         )
+    if response.status_code in (202, 204) or not response.content.strip():
+        return _NO_CONTENT
     try:
         body = response.json()
     except ValueError as exc:
         raise _UpstreamFailure("invalid_response", f"undecodable body: {response.text[:200]!r}") from exc
+    if body is None:
+        return _NO_CONTENT
     return sanitize_upstream_body(body)
 
 

@@ -7,6 +7,7 @@ actually crossed a pipe.
 
 from __future__ import annotations
 
+import collections
 import json
 import os
 import queue
@@ -75,8 +76,8 @@ class StdioClient:
         because the server answers pipelined requests concurrently and may
         reply out of order.
         """
-        for line in self.proc.stdout:  # type: ignore[union-attr]
-            line = line.rstrip("\n")
+        for raw_line in self.proc.stdout:  # type: ignore[union-attr]
+            line = raw_line.rstrip("\n")
             with self._lock:
                 self.stdout_lines.append(line)
                 try:
@@ -180,15 +181,57 @@ class StdioClient:
             if self.proc.stdin and not self.proc.stdin.closed:
                 self.proc.stdin.close()
             self.proc.wait(timeout=5)
-        except Exception:
+        except (OSError, subprocess.TimeoutExpired):
+            # A dead pipe or a server that will not exit: kill it.
             self.proc.kill()
             self.proc.wait(timeout=5)
 
 
+# Starting a server costs ~0.6 s of CPU, nearly all of it importing the MCP SDK
+# and pydantic, and every test gets a fresh process of its own. Rather than share
+# one, the pool starts the next few servers while the current test runs, so on
+# a multi-core machine those imports overlap. A spare has been sent nothing and
+# has had its stdout and stderr recorded from the start, exactly like a server
+# started on demand; no test changes the environment the server inherits.
+# MCP_TEST_SERVER_POOL=0 starts each server on demand.
+POOL_SIZE = int(os.environ.get("MCP_TEST_SERVER_POOL", min(4, os.cpu_count() or 1)))
+
+
+class ServerPool:
+    """Pre-started, untouched server subprocesses, handed out one per test."""
+
+    def __init__(self, size: int) -> None:
+        """Keep ``size`` spares warming; zero means start every server on demand."""
+        self.size = size
+        self._spares: collections.deque[StdioClient] = collections.deque()
+
+    def take(self) -> StdioClient:
+        """The oldest spare (or a new server if none), then start its replacement."""
+        client = self._spares.popleft() if self._spares else StdioClient()
+        while len(self._spares) < self.size:
+            self._spares.append(StdioClient())
+        return client
+
+    def close(self) -> None:
+        """Shut down every spare that no test used."""
+        while self._spares:
+            self._spares.popleft().close()
+
+
+@pytest.fixture(scope="session")
+def server_pool():
+    """One pool for the whole run, emptied at the end."""
+    pool = ServerPool(POOL_SIZE)
+    try:
+        yield pool
+    finally:
+        pool.close()
+
+
 @pytest.fixture
-def raw_client():
-    """A started-but-not-initialized server subprocess."""
-    client = StdioClient()
+def raw_client(server_pool: ServerPool):
+    """A started-but-not-initialized server subprocess, used by this test alone."""
+    client = server_pool.take()
     try:
         yield client
     finally:

@@ -15,11 +15,11 @@ from errors import UPSTREAM_UNAVAILABLE, GatewayError
 from providers import (
     HttpModelProvider,
     ProviderRateLimited,
-    ProviderRejected,
     ProviderTimeout,
     ProviderUnavailable,
     StubProvider,
 )
+import router as router_module
 from router import DEFAULT_TIMEOUT_MS, ModelRouter
 
 @pytest.fixture
@@ -43,6 +43,17 @@ async def http_router(upstream_url):
         primary = HttpModelProvider("primary", f"{upstream_url}/primary/v1/complete", client)
         secondary = HttpModelProvider("secondary", f"{upstream_url}/secondary/v1/complete", client)
         yield ModelRouter(primary, secondary, timeout_ms=300)
+
+
+@pytest.fixture
+def no_retry_backoff(monkeypatch):
+    """Retry at once, for tests about where requests land rather than retry pacing.
+
+    Each retried 429 otherwise sleeps 50-100 ms, which the flapping tests paid
+    a hundred times over without asserting anything about it.
+    """
+    monkeypatch.setattr(router_module, "RETRY_BACKOFF_SECONDS", 0.0)
+    monkeypatch.setattr(router_module, "RETRY_JITTER_SECONDS", 0.0)
 
 
 def set_mode(which: str, mode: str, latency: float = 0.0) -> None:
@@ -221,7 +232,7 @@ async def test_no_upstream_detail_leaks_from_either_provider(http_router):
 # --------------------------------------------------------------------------
 # Flapping
 # --------------------------------------------------------------------------
-async def test_rapid_flapping_never_wedges_the_router(http_router):
+async def test_rapid_flapping_never_wedges_the_router(http_router, no_retry_backoff):
     """Alternate primary health 200 times; every request must be routed correctly."""
     for index in range(200):
         healthy = index % 2 == 0
@@ -233,7 +244,7 @@ async def test_rapid_flapping_never_wedges_the_router(http_router):
     assert (await http_router.complete("final", 8)).provider_used == "primary"
 
 
-async def test_flapping_does_not_leak_connections(upstream_url):
+async def test_flapping_does_not_leak_connections(upstream_url, no_retry_backoff):
     """A hundred and fifty failovers reuse pooled sockets rather than accumulating them, and the router keeps no growing state."""
     async with httpx.AsyncClient(base_url=upstream_url) as client:
         router = ModelRouter(

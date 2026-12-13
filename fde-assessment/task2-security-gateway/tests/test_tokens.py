@@ -126,7 +126,7 @@ def _run_cli(secret_value: str | None, *args: str) -> subprocess.CompletedProces
         env["GATEWAY_TOKEN_SECRET"] = secret_value
     return subprocess.run(
         [sys.executable, "tokens.py", *args], cwd=str(PROJECT_ROOT), env=env,
-        capture_output=True, text=True, timeout=30,
+        capture_output=True, text=True, timeout=30, check=False,
     )
 
 
@@ -152,7 +152,7 @@ def test_cli_mints_a_verifiable_token_with_a_valid_secret():
 
 @pytest.mark.parametrize(
     "token",
-    ["abc.\xe4\xe4", "\xe4bc.def", "a​.b", "abc.d\xa0ef"],
+    ["abc.\xe4\xe4", "\xe4bc.def", "a\u200b.b", "abc.d\xa0ef"],
     ids=["latin1-signature", "latin1-payload", "zero-width", "nbsp"],
 )
 def test_non_ascii_token_is_invalid_not_a_crash(token):
@@ -229,3 +229,78 @@ def test_issue_refuses_lifetimes_outside_the_allowed_range(ttl):
     """issue() will not mint a token that verify() would refuse, or one with a nonsensical lifetime."""
     with pytest.raises(ValueError, match="ttl_seconds"):
         tokens.issue("a@b.c", "viewer", ttl_seconds=ttl, secret=SECRET)
+
+
+# --------------------------------------------------------------------------
+# Key rotation: GATEWAY_TOKEN_SECRET_PREVIOUS
+# --------------------------------------------------------------------------
+OUTGOING = "outgoing-secret-that-is-at-least-32-bytes"
+INCOMING = "incoming-secret-that-is-at-least-32-bytes"
+
+
+def test_a_token_signed_with_the_previous_secret_verifies_during_rotation(monkeypatch):
+    """Tokens minted before the rollover keep working until they expire."""
+    set_secret(monkeypatch, OUTGOING)
+    old_token = tokens.issue("reader@example.com", "viewer")
+    set_secret(monkeypatch, INCOMING)
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", OUTGOING)
+    assert tokens.verify(old_token).subject == "reader@example.com"
+
+
+def test_without_the_previous_secret_an_old_token_is_rejected(monkeypatch):
+    """Rotation is opt-in: once the variable is removed, old tokens stop working."""
+    set_secret(monkeypatch, OUTGOING)
+    old_token = tokens.issue("reader@example.com", "viewer")
+    set_secret(monkeypatch, INCOMING)
+    with pytest.raises(tokens.InvalidToken, match="signature mismatch"):
+        tokens.verify(old_token)
+
+
+def test_new_tokens_are_always_signed_with_the_current_secret(monkeypatch):
+    """The previous secret is verification-only; nothing new is signed with it."""
+    set_secret(monkeypatch, INCOMING)
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", OUTGOING)
+    fresh = tokens.issue("reader@example.com", "viewer")
+    assert tokens.verify(fresh, secret=INCOMING.encode()).role == "viewer"
+    with pytest.raises(tokens.InvalidToken, match="signature mismatch"):
+        tokens.verify(fresh, secret=OUTGOING.encode())
+
+
+def test_a_token_signed_with_neither_secret_is_still_rejected(monkeypatch):
+    """Two accepted keys is not "any key"."""
+    set_secret(monkeypatch, INCOMING)
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", OUTGOING)
+    forged = tokens.issue("x@example.com", "admin", secret=OLD_PUBLIC_DEFAULT_SECRET.ljust(32, b"!"))
+    with pytest.raises(tokens.InvalidToken, match="signature mismatch"):
+        tokens.verify(forged)
+
+
+def test_an_explicit_secret_ignores_the_previous_one(monkeypatch):
+    """verify(secret=...) checks exactly that key, as before."""
+    set_secret(monkeypatch, OUTGOING)
+    old_token = tokens.issue("reader@example.com", "viewer")
+    set_secret(monkeypatch, INCOMING)
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", OUTGOING)
+    with pytest.raises(tokens.InvalidToken, match="signature mismatch"):
+        tokens.verify(old_token, secret=INCOMING.encode())
+
+
+@pytest.mark.parametrize("value", ["q" * 31, "é" * 15 + "q"])
+def test_a_short_previous_secret_is_refused_without_echoing_it(monkeypatch, value):
+    """A weak "old" key would let a forger brute-force it, so it gets the same minimum."""
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", value)
+    with pytest.raises(tokens.SecretNotConfigured, match="GATEWAY_TOKEN_SECRET_PREVIOUS") as info:
+        tokens.verification_secrets()
+    assert value not in str(info.value)
+
+
+def test_an_empty_previous_secret_counts_as_unset(monkeypatch):
+    """``VAR=`` leaves only the current key."""
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", "")
+    assert tokens.verification_secrets() == [tokens.get_secret()]
+
+
+def test_a_previous_secret_equal_to_the_current_one_is_not_checked_twice(monkeypatch):
+    """Setting both to the same value is harmless and costs one HMAC, not two."""
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", tokens.get_secret().decode())
+    assert tokens.verification_secrets() == [tokens.get_secret()]

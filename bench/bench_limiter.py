@@ -1,10 +1,17 @@
 """Throughput and event-loop-blocking benchmark for the rate limiter."""
-import asyncio, os, sys, pathlib, tempfile, time, statistics
+import asyncio
+import os
+import pathlib
+import statistics
+import sys
+import tempfile
+import time
+
 # Resolve the project from this file, not the working directory, so the
 # benchmark runs correctly from anywhere.
 PROJECT = pathlib.Path(__file__).resolve().parent.parent / "fde-assessment" / "task4-rate-limit-router"
 sys.path.insert(0, str(PROJECT))
-from rate_limiter import RateLimiter
+from rate_limiter import RateLimiter  # noqa: E402
 
 def sync_throughput(n=3000):
     """Time ``n`` synchronous ``try_consume`` calls across 10 tenants and print ops/s."""
@@ -30,14 +37,17 @@ async def loop_blocking(n=600):
         last = time.perf_counter()
         while not stop:
             await asyncio.sleep(0.005)
-            now = time.perf_counter(); ticks.append((now-last)*1000); last = now
+            now = time.perf_counter()
+            ticks.append((now - last) * 1000)
+            last = now
     hb = asyncio.create_task(heartbeat())
     await asyncio.sleep(0.05)
     t0 = time.perf_counter()
     for i in range(n):
         lim.try_consume(f"t{i%10}", 10)      # blocking call on the loop
     dt = time.perf_counter() - t0
-    stop = True; await hb
+    stop = True
+    await hb
     p = sorted(ticks)
     print(f"blocking-on-loop        {n/dt:9.0f} ops/s   heartbeat p50={statistics.median(p):.1f}ms "
           f"p99={p[int(len(p)*0.99)-1]:.1f}ms max={max(p):.1f}ms  (target 5ms)")

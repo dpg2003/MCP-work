@@ -2,14 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx
 import pytest
 
 import fake_upstream
 from app import create_app
-from conftest import FakeClock, live_server
+from conftest import live_server
 from providers import ProviderRateLimited, ProviderTimeout, StubProvider
-from rate_limiter import RateLimiter
+from rate_limiter import Decision, RateLimiter
 from router import ModelRouter
 from tokens_estimate import estimate_tokens
 
@@ -260,9 +262,24 @@ async def test_every_error_path_shares_one_shape(client, gateway, providers):
     assert {r.status_code for r in responses} == {400, 401, 429, 502}
 
 
+async def test_an_admitted_request_without_a_reservation_is_refused(client, gateway, providers):
+    """An admission bug that admits without reserving must not route uncharged tokens."""
+    async def admitted_without_reservation(tenant, estimated, quota):
+        """Admit the request but, as a bug would, hand back no reservation."""
+        return Decision(allowed=True, tenant=tenant, requested_tokens=estimated,
+                        used_tokens=estimated, limit_tokens=10_000, reservation_id=None)
+
+    gateway.state.admission.try_consume = admitted_without_reservation
+    response = await complete(client)
+    assert response.status_code == 500
+    assert_standard_error(response, "internal_error")
+    assert [provider.call_count for provider in providers] == [0, 0]
+    assert gateway.state.concurrency.in_flight("tenant-acme") == 0
+
+
 async def test_unexpected_internal_exception_is_sanitized(client, providers):
     """A bug becomes a bare 500 whose body carries no exception type, password or hostname."""
-    primary, secondary = providers
+    primary, _ = providers
     primary.error = RuntimeError("DB_PASSWORD=hunter2 host=vault.internal")
     response = await complete(client)
     assert response.status_code == 500
@@ -344,3 +361,39 @@ async def test_full_stack_over_real_sockets(db_path, clock):
                         assert "sk-live-9f2c31aa" not in both_down.text
             finally:
                 limiter.close()
+
+
+async def test_a_request_cancelled_mid_route_hands_its_reservation_back(db_path, clock):
+    """A client that disconnects while the provider is working is not charged.
+
+    Cancellation is not an ``Exception``, so before the fix neither release
+    handler ran and the estimate stayed in the window.
+    """
+    slow = StubProvider("primary", delay_seconds=30)
+    limiter = RateLimiter(db_path=db_path, clock=clock)
+    app = create_app(limiter=limiter, router=ModelRouter(slow, StubProvider("secondary"),
+                                                         timeout_ms=60_000),
+                     api_keys=dict(API_KEYS))
+    try:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://gateway.test"
+        ) as client:
+            request = asyncio.ensure_future(complete(client))
+            for _ in range(500):
+                if slow.call_count:
+                    break
+                await asyncio.sleep(0.01)
+            assert slow.call_count == 1, "the provider call must be in flight"
+            assert limiter.usage("tenant-acme") > 0, "the estimate is reserved while routing"
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            for _ in range(500):
+                if limiter.usage("tenant-acme") == 0:
+                    break
+                await asyncio.sleep(0.01)
+            assert limiter.usage("tenant-acme") == 0
+            assert app.state.concurrency.in_flight("tenant-acme") == 0
+    finally:
+        await app.state.admission.aclose()
+        limiter.close()

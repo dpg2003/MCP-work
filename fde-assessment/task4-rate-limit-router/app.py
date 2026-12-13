@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from contextlib import asynccontextmanager
 from typing import Any
@@ -56,6 +57,37 @@ logger = logging.getLogger("fde.gateway")
 # stores only hashed keys and resolves them in constant time. Configure it with
 # TENANTS_FILE; with none set, a clearly-labelled demo registry is used and the
 # service logs a warning.
+
+
+def env_number(name: str, default: float, *, cast: type = int, minimum: float = 1) -> Any:
+    """Read a numeric setting from the environment, refusing values that cannot work.
+
+    ``int(os.environ.get(...))`` accepted ``0``, negatives, ``nan`` and ``inf``
+    without complaint: a zero or negative ``PROVIDER_TIMEOUT_MS`` made every
+    attempt time out instantly, so every request failed over and then 502'd,
+    and a ``nan`` window compared false everywhere. Startup now fails with the
+    variable's name instead. An empty value counts as unset.
+
+    Args:
+        name: Environment variable to read.
+        default: Value used when the variable is unset or empty.
+        cast: ``int`` or ``float``.
+        minimum: Smallest acceptable value, inclusive.
+
+    Raises:
+        ValueError: The value does not parse, is not finite, or is below ``minimum``.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    kind = "an integer" if cast is int else "a number"
+    try:
+        value = cast(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be {kind}, got {raw!r}") from None
+    if not math.isfinite(value) or value < minimum:
+        raise ValueError(f"{name} must be {kind} >= {minimum:g}, got {raw!r}")
+    return value
 
 
 class CompleteRequest(BaseModel):
@@ -124,8 +156,9 @@ def create_app(
     if limiter is None:
         limiter = RateLimiter(
             db_path=os.environ.get("RATE_LIMIT_DB", "rate_limit.sqlite3"),
-            limit_tokens=int(os.environ.get("RATE_LIMIT_TOKENS", DEFAULT_LIMIT_TOKENS)),
-            window_seconds=float(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS)),
+            limit_tokens=env_number("RATE_LIMIT_TOKENS", DEFAULT_LIMIT_TOKENS),
+            window_seconds=env_number("RATE_LIMIT_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS,
+                                      cast=float, minimum=0.001),
         )
     # Everything downstream talks to the async, group-committing facade rather
     # than to the limiter directly, so no request ever does SQLite I/O on the
@@ -139,13 +172,13 @@ def create_app(
         # backpressure shows up as queuing rather than as collapse.
         client = httpx.AsyncClient(
             limits=httpx.Limits(
-                max_connections=int(os.environ.get("PROVIDER_MAX_CONNECTIONS", 100)),
-                max_keepalive_connections=int(os.environ.get("PROVIDER_MAX_KEEPALIVE", 20)),
+                max_connections=env_number("PROVIDER_MAX_CONNECTIONS", 100),
+                max_keepalive_connections=env_number("PROVIDER_MAX_KEEPALIVE", 20, minimum=0),
             )
         )
         app.state.owns_client = True
         app.state.client = client
-        timeout_ms = int(os.environ.get("PROVIDER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
+        timeout_ms = env_number("PROVIDER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS)
         router = ModelRouter(
             primary=HttpModelProvider(
                 name="primary",
@@ -337,26 +370,43 @@ def create_app(
                     },
                     request_id=request_id,
                 )
+            reservation_id = decision.reservation_id
+            if reservation_id is None:
+                # An admitted request always holds a reservation; without one
+                # there is nothing to release or reconcile, so refuse rather
+                # than route a request whose tokens would never be charged.
+                raise GatewayError(
+                    INTERNAL_ERROR, request_id=request_id,
+                    internal_detail="admission allowed a request without a reservation",
+                )
 
             try:
                 routed = await app.state.router.complete(body.prompt, body.max_tokens, request_id)
             except GatewayError:
                 # The request never produced tokens; give the budget back rather
                 # than charging a tenant for an outage that was not their fault.
-                await admission.release(decision.reservation_id)
+                await admission.release(reservation_id)
+                raise
+            except asyncio.CancelledError:
+                # The client disconnected or the server is shutting down while
+                # the provider call was in flight. CancelledError is not an
+                # Exception, so the handler below never saw it and the estimate
+                # stayed charged for the rest of the window. Shielded so a
+                # second cancellation cannot interrupt the release itself.
+                await asyncio.shield(admission.release(reservation_id))
                 raise
             except Exception as exc:
                 # A bug, not a provider failure. Caught here rather than left to the
                 # framework's handler so the reservation is still released, and so
                 # the client gets the gateway's own error shape either way.
-                await admission.release(decision.reservation_id)
+                await admission.release(reservation_id)
                 logger.exception("request_id=%s unexpected routing failure", request_id)
                 raise GatewayError(
                     INTERNAL_ERROR, request_id=request_id, internal_detail=f"{type(exc).__name__}"
                 ) from exc
 
             window_tokens = await admission.reconcile(
-                decision.reservation_id, routed.completion.tokens_used, tenant
+                reservation_id, routed.completion.tokens_used, tenant
             )
 
             payload: dict[str, Any] = {
@@ -393,7 +443,7 @@ def __getattr__(name: str) -> Any:
     directory or logs the demo-tenants warning as a side effect.
     """
     if name == "app":
-        global _app
+        global _app  # noqa: PLW0603 -- the lazy module attribute this hook exists to build
         if _app is None:
             _app = create_app()
         return _app

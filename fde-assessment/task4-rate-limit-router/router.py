@@ -54,7 +54,7 @@ import logging
 import random
 from dataclasses import dataclass
 
-from circuit_breaker import BreakerPolicy, BreakerState, CircuitBreaker
+from circuit_breaker import BreakerPolicy, CircuitBreaker
 from errors import UPSTREAM_UNAVAILABLE, GatewayError
 from providers import (
     Completion,

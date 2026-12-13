@@ -13,11 +13,20 @@ path is exercised against a real socket.
 from __future__ import annotations
 
 import asyncio
+from typing import TypedDict
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse
 
-STATE = {
+class Endpoint(TypedDict):
+    """One fake provider's configured behaviour and how often it was called."""
+
+    mode: str
+    latency_seconds: float
+    calls: int
+
+
+STATE: dict[str, Endpoint] = {
     "primary": {"mode": "ok", "latency_seconds": 0.0, "calls": 0},
     "secondary": {"mode": "ok", "latency_seconds": 0.0, "calls": 0},
 }

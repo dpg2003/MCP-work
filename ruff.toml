@@ -1,0 +1,20 @@
+# Lint configuration for ruff (https://docs.astral.sh/ruff/). CI runs
+# `ruff check .` with the version pinned in .github/workflows/ci.yml.
+#
+# The rule set targets likely bugs rather than style, and the code base passes
+# all of it. Line length (E501), import sorting (I) and the bandit rules (S)
+# are deliberately not selected: the first two are style, and S flags every
+# assert in a test suite.
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[lint]
+select = [
+    "E4",   # import placement
+    "E7",   # statement shape: semicolons, lambda assignment, ambiguous names
+    "E9",   # syntax and IO errors
+    "F",    # pyflakes: unused and undefined names, broken f-strings
+    "B",    # bugbear: mutable defaults, loop-variable capture, useless expressions
+    "PLW",  # pylint warnings: rebound loop variables, globals, subprocess without check
+    "BLE",  # blind except: a bare `except Exception` must say why
+]

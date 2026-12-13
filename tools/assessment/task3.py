@@ -83,7 +83,7 @@ def run(runner: Runner) -> None:
     baseline = tracemalloc.get_traced_memory()[0]
     total = 0
     for index in range(40_000):     # ~2.7 MB, far beyond 10k tokens
-        chunk = body if index % 200 else f"leak john.doe@example.com and 123-45-6789 "
+        chunk = body if index % 200 else "leak john.doe@example.com and 123-45-6789 "
         total += len(chunk)
         redactor.feed(chunk)
     redactor.close()

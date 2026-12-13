@@ -13,6 +13,7 @@ Design notes (see README for the full rationale):
 
 from __future__ import annotations
 
+import unicodedata
 from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -31,6 +32,8 @@ CUSTOMER_ID_PATTERN = r"^CUST-[A-Za-z0-9]{5}$"
 MAX_REFUND_AMOUNT = 1_000_000.0
 MAX_REASON_LENGTH = 2_000
 MIN_REASON_LENGTH = 10
+# Control characters a written reason may contain; every other one is refused.
+_ALLOWED_CONTROLS = frozenset("\t\n\r")
 
 
 CustomerId = Annotated[
@@ -72,25 +75,43 @@ class TriggerRefundInput(StrictModel):
         Field(
             min_length=MIN_REASON_LENGTH,
             max_length=MAX_REASON_LENGTH,
-            description="Human-readable justification, at least 10 non-blank characters.",
+            description=(
+                "Human-readable justification: at least 10 visible characters after "
+                "trimming, and no control characters other than tab and line breaks."
+            ),
         ),
     ]
 
     @field_validator("reason")
     @classmethod
     def _reason_must_have_substance(cls, value: str) -> str:
-        """Reject whitespace-only reasons.
+        """Reject reasons with nothing a reader can see, or with control characters.
 
         Documented decision: a reason of ``"          "`` (10 spaces) is
         *invalid*. The minimum length exists to force an auditable
         justification, and whitespace carries none, so the length check is
-        applied to the trimmed string. The trimmed value is what gets stored.
+        applied to the trimmed string. Invisible format characters (zero-width
+        space and joiners, word joiner, BOM, soft hyphen) carry none either, so
+        they do not count toward it: ten U+200B are not a reason.
+
+        The reason is stored in the refund record, where an escape sequence or
+        a NUL is at best noise and at worst rewrites a terminal or truncates a
+        downstream C string. Control characters are refused, except tab and
+        line breaks, which a written justification can reasonably contain.
+
+        The trimmed value is what gets stored; nothing else is altered.
         """
         trimmed = value.strip()
-        if len(trimmed) < MIN_REASON_LENGTH:
+        controls = sorted({character for character in trimmed
+                           if unicodedata.category(character) == "Cc" and character not in _ALLOWED_CONTROLS})
+        if controls:
+            found = ", ".join(f"U+{ord(character):04X}" for character in controls)
+            raise ValueError(f"reason must not contain control characters (found {found})")
+        visible = sum(1 for character in trimmed if unicodedata.category(character) != "Cf")
+        if visible < MIN_REASON_LENGTH:
             raise ValueError(
-                f"reason must contain at least {MIN_REASON_LENGTH} non-whitespace-padded "
-                f"characters (got {len(trimmed)} after trimming)"
+                f"reason must contain at least {MIN_REASON_LENGTH} visible characters "
+                f"after trimming (got {visible})"
             )
         return trimmed
 

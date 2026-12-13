@@ -1,10 +1,13 @@
 """Throughput benchmark for the streaming redactor."""
-import sys, time, pathlib
+import pathlib
+import sys
+import time
+
 # Resolve the project from this file, not the working directory, so the
 # benchmark runs correctly from anywhere.
 PROJECT = pathlib.Path(__file__).resolve().parent.parent / "fde-assessment" / "task3-pii-redaction-gateway"
 sys.path.insert(0, str(PROJECT))
-from redactor import StreamRedactor
+from redactor import StreamRedactor  # noqa: E402
 
 PROSE = "The quick brown fox jumps over the lazy dog and keeps running onward. "
 PII = "Contact john.doe@example.com or 123-45-6789 or 4111 1111 1111 1111. "

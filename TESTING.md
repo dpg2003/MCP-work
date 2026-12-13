@@ -28,11 +28,11 @@ finishes, everything below works.
 
 | Task | What it does |
 | --- | --- |
-| **Tests: ALL (doc check + 4 suites)** | Doc check + config check + tooling tests + all four suites, 911 service tests (~1.5 min) |
-| Tests: Task 1 - MCP server | 62 tests (~50 s) |
-| Tests: Task 2 - security gateway | 171 tests |
-| Tests: Task 3 - PII redaction | 451 tests |
-| Tests: Task 4 - rate limit router | 227 tests (~35 s) |
+| **Tests: ALL (doc check + 4 suites)** | Doc check + config check + tooling tests + all four suites, 1,170 service tests (~1 min) |
+| Tests: Task 1 - MCP server | 73 tests (~24 s on four cores) |
+| Tests: Task 2 - security gateway | 263 tests |
+| Tests: Task 3 - PII redaction | 577 tests |
+| Tests: Task 4 - rate limit router | 257 tests (~20 s) |
 | Benchmarks: run all | Prints throughput and latency numbers (~6 s). Exits 1 only if a benchmark fails to run |
 | Docs: coverage check | Enforces 100% docstring coverage on source, test support and test functions in `fde-assessment/`, `tools/` and `bench/` |
 | **Assessment: run the 54-case matrix** | Runs every case from the assessment test-case document and writes `ASSESSMENT_RESULTS.md` |
@@ -180,10 +180,27 @@ reproduce any failure path by hand.
 every push to `main` (a branch with no pull request can be run by hand from the
 Actions tab, *Run workflow*): `./setup.sh`, then `./run_tests.sh` (docs gate, config check, tooling
 tests and all four suites), then the 54-case matrix. It runs on Python 3.11
-(the dev container's version), 3.12 and 3.13, with Task 3 pinned to the mock
-provider, so it needs no secrets. A separate job runs `pip-audit` on every
-requirements file. Before the workflow was added, the full `./run_tests.sh` was
-run locally under Python 3.11 and passed.
+(the dev container's version), 3.12, 3.13 and 3.14, with Task 3 pinned to the
+mock provider, so it needs no secrets. Before the workflow was added, the full
+`./run_tests.sh` was run locally under Python 3.11 and passed; before 3.14 was
+added to it, `./setup.sh`, `./run_tests.sh` and the matrix were run locally
+under 3.14.6 and passed. A separate job runs `pip-audit` on every
+requirements file, and another runs `ruff check .` against the rules in
+`ruff.toml` (likely bugs, not style). To lint locally, from a throwaway
+virtualenv so ruff stays out of the project's:
+
+```bash
+python3 -m venv /tmp/lint && /tmp/lint/bin/pip install -q ruff==0.17.7
+/tmp/lint/bin/ruff check .
+```
+
+A fourth job type-checks each service's modules with mypy (`mypy.ini`,
+`tools/typecheck.sh`). Locally, after `./setup.sh`:
+
+```bash
+python3 -m venv /tmp/mypy && /tmp/mypy/bin/pip install -q mypy==2.4.1
+MYPY=/tmp/mypy/bin/mypy tools/typecheck.sh
+```
 
 ---
 
@@ -198,6 +215,11 @@ dependencies are not mixed into the project's:
 python3 -m venv /tmp/audit && /tmp/audit/bin/pip install -q pip-audit
 for r in fde-assessment/*/requirements.txt; do /tmp/audit/bin/pip-audit -r "$r"; done
 ```
+
+Dependabot (`.github/dependabot.yml`) opens the bumps: weekly, minor and patch
+releases grouped into one pull request, majors one at a time, plus updates to
+the workflow's actions. `tools/check_configs.py` fails if a service's
+requirements file is missing from its list.
 
 Last run: no known vulnerabilities in any of the four requirement files, after
 `mcp` was moved from 2.1.1 to 2.2.0 (2.1.1 had five advisories, in the HTTP/SSE

@@ -61,9 +61,20 @@ To use the real Anthropic API instead:
 ```bash
 export LLM_PROVIDER=anthropic
 export ANTHROPIC_API_KEY=sk-ant-...
-export ANTHROPIC_MODEL=claude-sonnet-5   # optional
+export ANTHROPIC_MODEL=claude-opus-5-5   # optional; this is the default
 uvicorn app:app --port 8000
 ```
+
+The request uses the beta Messages stream with **server-side refusal fallback**
+turned on (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`). If
+the model's safety classifiers decline a request, the API re-runs it on a
+fallback model chosen by refusal category, within the same call, rather than
+the stream just stopping. It is only sent for models that accept it (Claude
+Opus 5.5, Opus 5, Sonnet 5.5, and the Fable and Mythos 5.1/5.2 models). Set
+`ANTHROPIC_FALLBACKS=off` to disable it. Fallback runs are billed at the
+fallback model's rates. This path is covered by contract tests against a stub
+of the SDK surface, but not run against the live API here, because there was
+no key.
 
 ### Requiring an API key
 
@@ -92,7 +103,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-451 tests, no network and no API key required.
+577 tests, no network and no API key required.
 
 ## How the sliding buffer works
 
@@ -174,8 +185,24 @@ reviews the transcript — but redacting the answer the user asked for. So:
 - **Separators** (SSNs and cards) are a space or hyphen, or the typographic
   forms used to keep a number on one line: no-break space (U+00A0), narrow
   no-break space (U+202F), thin space (U+2009) and non-breaking hyphen
-  (U+2011). `4111 1111 1111 1111` written with no-break spaces is caught.
-  Dots, slashes and en dashes are not separators.
+  (U+2011). So are the dashes typesetting and autocorrect substitute for a
+  typed hyphen: hyphen (U+2010), figure dash (U+2012), en dash (U+2013) and
+  minus sign (U+2212). `4111 1111 1111 1111` written with no-break spaces, or
+  `123–45–6789` with en dashes, is caught. A two-ended range such as
+  `1990–2020` is not a card or SSN shape and is left alone. Dots, slashes and
+  em dashes are not separators.
+- **Invisible characters** (soft hyphen, zero-width space, zero-width
+  non-joiner and joiner, word joiner, zero-width no-break space) after any
+  character of a card, SSN or email are seen through and redacted with it, so
+  `4\u200b111 1111 1111 1111` cannot slip past by looking like a card while not
+  matching as one. They are ignored, not treated as separators:
+  `4111\u200b1111 1111 1111` reads as 8-4-4 and is not a card layout. Nor do
+  they create a word boundary, so `x\u200b4111111111111111` is treated like
+  `x4111111111111111`. Each one counts toward the `max_hold` window, so a
+  number padded past 256 characters loses the split-width guarantee. Text with
+  no invisible character runs the original patterns: the extra handling costs
+  nothing on it. Emails get the same treatment: `jo\u200bhn@example.com` is
+  redacted whole, not as `jo` plus `hn@example.com`.
 - **Emails** require a dot-separated TLD of 2–63 letters, so `user@localhost`
   and `@mentions` do not match.
 
@@ -221,6 +248,15 @@ earlier version checked only the `stream()` call itself, which never raises
 for a generator, so in production that path returned a 200 holding nothing but
 the sentinel.) Waiting for the first chunk does not delay the first byte: the
 response had nothing to send before that chunk anyway.
+
+A **refusal** (`stop_reason: "refusal"`, meaning the model, and any fallback
+model, declined) is reported separately because it is a decision about the
+prompt, not an outage. Before any text it gets `422` with error type
+`request_refused` rather than a `502`. After text has started it ends the
+stream with the same sentinel as any other mid-stream failure, with held-back
+PII masked. Neither case passes the API's refusal category or explanation to
+the client. Before this, a refusal looked like a normal, possibly empty,
+answer.
 
 ## Performance
 
@@ -292,10 +328,12 @@ an independent Luhn implementation in the oracle so the two share no code path.
 `tests/test_performance_properties.py` guards the algorithmic behaviour without
 depending on absolute timings (throughput numbers belong in `bench/`, where a
 noisy CI box cannot fail a build). With the content gate reverted
-(`_pattern_for` always returning the full alternation), 7 of its 11 tests
-failed in a measured run: both mechanism checks; the four linear-scaling checks
-on runs the email pattern can absorb, where 8× the input cost 58–68× the time
-against a 20× ceiling; and the 50,000-digit budget, at 2.64 s against 2.0 s.
+(`_pattern_for` always returning the full alternation), 8 of its 12 tests
+failed in a measured run: the three mechanism checks (narrowing, invisible
+characters, prose skipping the scan), the four linear-scaling checks on runs the
+email pattern can absorb, and the 50,000-digit budget. An earlier run of the
+same experiment, with 11 tests, measured 8× the input costing 58–68× the time
+against a 20× ceiling, and the 50,000-digit scan at 2.64 s against 2.0 s.
 That last margin is the machine-dependent one.
 
 ## Observability

@@ -609,3 +609,107 @@ async def test_gateway_stays_healthy_after_a_downstream_failure(client, admin_to
     downstream_module.FAILURE["mode"] = "none"
     ok = await post(client, call("get_weather"), bearer(admin_token))
     assert ok.status_code == 200 and "result" in ok.json()
+
+
+# --------------------------------------------------------------------------
+# Notifications (JSON-RPC requests without an id)
+# --------------------------------------------------------------------------
+def notification(method: str = "notifications/initialized") -> dict:
+    """Build a JSON-RPC notification: a request with no ``id`` member."""
+    return {"jsonrpc": "2.0", "method": method}
+
+
+async def test_an_authenticated_notification_is_forwarded_and_acknowledged(
+    client, viewer_token, call_log
+):
+    """MCP clients send notifications/initialized; the gateway must not 502 it."""
+    response = await post(client, notification(), bearer(viewer_token))
+    assert response.status_code == 202
+    assert response.content == b""
+    assert call_log.requests[-1] == notification()
+
+
+async def test_a_batch_of_only_notifications_is_acknowledged_with_202(client, viewer_token):
+    """Nothing in the batch gets an answer, so there is no body at all."""
+    response = await post(
+        client, [notification(), notification("notifications/cancelled")], bearer(viewer_token)
+    )
+    assert response.status_code == 202
+    assert response.content == b""
+
+
+async def test_notifications_in_a_mixed_batch_get_no_response_entry(client, viewer_token):
+    """Only the request with an id is answered."""
+    response = await post(client, [notification(), listing(request_id=7)], bearer(viewer_token))
+    assert response.status_code == 200
+    assert [entry["id"] for entry in response.json()] == [7]
+
+
+async def test_a_blocked_call_beside_a_notification_is_still_reported(client, viewer_token):
+    """A locally rejected message keeps its error even when the rest gets no answer."""
+    response = await post(
+        client, [notification(), call("admin_delete_user", request_id=3)], bearer(viewer_token)
+    )
+    assert response.status_code == 200
+    [entry] = response.json()
+    assert entry["id"] == 3 and entry["error"]["code"] == -32001
+
+
+async def test_a_real_server_style_202_for_a_notification_is_not_a_502(
+    broken_upstream_client_factory, viewer_token
+):
+    """Previously the empty body failed JSON decoding and became a 502."""
+    gateway_client = broken_upstream_client_factory(status_code=202, body="")
+    async with gateway_client:
+        response = await post(gateway_client, notification(), bearer(viewer_token))
+    assert response.status_code == 202
+
+
+async def test_silence_for_a_request_that_needs_an_answer_is_an_upstream_error(
+    broken_upstream_client_factory, viewer_token
+):
+    """A 202 or empty body is only acceptable when every forwarded message was a notification."""
+    for status_code in (202, 200):
+        gateway_client = broken_upstream_client_factory(status_code=status_code, body="")
+        async with gateway_client:
+            response = await post(gateway_client, listing(), bearer(viewer_token))
+        assert response.status_code == 502
+        assert response.json()["error"]["data"]["reason"] == "invalid_response"
+
+
+async def test_an_unauthenticated_notification_is_still_refused(client, call_log):
+    """Being exempt from a reply does not make a notification exempt from auth."""
+    before = call_log.count
+    response = await post(client, notification(), {})
+    assert response.status_code == 401
+    assert call_log.count == before
+
+
+# --------------------------------------------------------------------------
+# WWW-Authenticate challenge (RFC 6750 section 3)
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("headers", [{}, {"Authorization": "Basic dXNlcjpwYXNz"}])
+async def test_a_request_without_a_bearer_token_gets_a_bare_challenge(client, headers):
+    """No credentials, or another scheme: tell the client to authenticate, no error code."""
+    response = await post(client, call("get_weather"), headers)
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == 'Bearer realm="mcp-gateway"'
+
+
+@pytest.mark.parametrize("token", ["not-a-token", "a.b.c", "x" * 64])
+async def test_a_rejected_bearer_token_is_flagged_invalid_token(client, token):
+    """A presented token that fails verification gets error="invalid_token"."""
+    response = await post(client, call("get_weather"), bearer(token))
+    assert response.status_code == 401
+    assert response.headers["WWW-Authenticate"] == (
+        'Bearer realm="mcp-gateway", error="invalid_token"'
+    )
+
+
+async def test_an_expired_token_is_flagged_invalid_token(client):
+    """Expiry is the commonest case: the client should re-mint, not retry."""
+    expired = tokens.issue("reader@example.com", "viewer", ttl_seconds=60, secret=TEST_SECRET,
+                           issued_at=int(time.time()) - 3_600)
+    response = await post(client, call("get_weather"), bearer(expired))
+    assert response.status_code == 401
+    assert 'error="invalid_token"' in response.headers["WWW-Authenticate"]

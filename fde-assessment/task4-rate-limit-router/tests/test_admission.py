@@ -9,6 +9,7 @@ event loop free. Each of those is asserted directly.
 from __future__ import annotations
 
 import asyncio
+import threading
 import time
 
 import pytest
@@ -325,3 +326,126 @@ async def test_queue_worker_restarts_if_it_was_lost(limiter):
         pass
     assert (await asyncio.wait_for(queue.submit(("a", 1)), timeout=5)).allowed
     await queue.aclose()
+
+
+async def test_a_short_batch_result_fails_every_waiter_instead_of_hanging():
+    """If the batch function returns fewer results than requests, nobody may hang.
+
+    zip() would pair the first results and silently drop the rest, leaving
+    those callers awaiting a future that never resolves.
+    """
+    calls = []
+
+    def short_then_correct(payloads):
+        """Return one result too few on the first call, then behave."""
+        calls.append(len(payloads))
+        results = [f"ok:{p}" for p in payloads]
+        return results[:-1] if len(calls) == 1 else results
+
+    queue = _GroupCommitQueue(short_then_correct, "test")
+    # Both submissions are queued before the worker first runs, so they are
+    # drained as one group.
+    first = asyncio.ensure_future(queue.submit("a"))
+    second = asyncio.ensure_future(queue.submit("b"))
+    results = await asyncio.wait_for(
+        asyncio.gather(first, second, return_exceptions=True), timeout=5
+    )
+    assert calls[0] == 2, "both requests must have been decided as one group"
+    assert all(isinstance(r, RuntimeError) for r in results), results
+    assert "2 items" in str(results[0])
+    # The worker survives the mismatch and serves the next request normally.
+    assert await asyncio.wait_for(queue.submit("c"), timeout=5) == "ok:c"
+    await queue.aclose()
+
+
+async def test_aclose_logs_a_worker_that_had_already_died(caplog):
+    """A dead worker's exception is logged at shutdown, not swallowed silently."""
+    queue = _GroupCommitQueue(lambda payloads: payloads, "test")
+
+    async def boom():
+        """Stand in for a worker that crashed."""
+        raise ValueError("worker crashed")
+
+    queue._worker = asyncio.ensure_future(boom())
+    await asyncio.sleep(0)
+    with caplog.at_level("ERROR", logger="fde.admission"):
+        await queue.aclose()
+    assert "worker had failed before shutdown" in caplog.text
+    assert "worker crashed" in caplog.text
+
+
+class _Fatal(BaseException):
+    """A non-Exception BaseException, standing in for SystemExit-like signals."""
+
+
+async def test_aclose_does_not_swallow_non_exception_base_exceptions():
+    """Only cancellation and ordinary errors are absorbed at shutdown.
+
+    The old ``except BaseException: pass`` also ate SystemExit and friends. A
+    custom BaseException subclass checks the narrowing without raising a real
+    KeyboardInterrupt, which asyncio would propagate out of the event loop.
+    """
+    queue = _GroupCommitQueue(lambda payloads: payloads, "test")
+
+    async def fatal():
+        """Stand in for a worker that hit a process-level signal."""
+        raise _Fatal
+
+    queue._worker = asyncio.ensure_future(fatal())
+    await asyncio.sleep(0)
+    with pytest.raises(_Fatal):
+        await queue.aclose()
+
+
+async def _wait_for_usage(controller, tenant, expected, timeout=5.0):
+    """Poll until ``tenant``'s usage equals ``expected`` or the timeout passes."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if await controller.usage(tenant) == expected:
+            return
+        await asyncio.sleep(0.02)
+    assert await controller.usage(tenant) == expected
+
+
+async def test_a_caller_cancelled_mid_batch_does_not_keep_its_reservation(limiter):
+    """Cancelling a waiting caller must not leave its admission charged.
+
+    The batch is already running in a thread when the caller is cancelled, so
+    the reservation is written anyway; the controller has to hand it back.
+    """
+    original = limiter.try_consume_many
+    in_batch = threading.Event()
+    batch_done = threading.Event()
+    results = []
+
+    def slow_batch(payloads):
+        """Signal that the batch started, take long enough to cancel into, then commit."""
+        in_batch.set()
+        time.sleep(0.2)
+        results.extend(original(payloads))
+        batch_done.set()
+        return results
+
+    limiter.try_consume_many = slow_batch
+    controller = AdmissionController(limiter)
+    waiter = asyncio.ensure_future(controller.try_consume("a", 1_000))
+    assert await asyncio.to_thread(in_batch.wait, 5)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    # Usage reads 0 until the batch commits, so wait for the commit first;
+    # otherwise the check below would pass before the reservation even exists.
+    assert await asyncio.to_thread(batch_done.wait, 5)
+    assert results[0].allowed, "the batch admitted the request after its caller left"
+    await _wait_for_usage(controller, "a", 0)
+    await controller.aclose()
+
+
+async def test_a_rejected_orphan_needs_no_release(limiter):
+    """A cancelled caller whose request was refused anyway has nothing to undo."""
+    controller = AdmissionController(limiter)
+    controller._release_orphan(
+        type("D", (), {"allowed": False, "reservation_id": None})()
+    )
+    assert not controller._orphan_releases
+    await controller.aclose()

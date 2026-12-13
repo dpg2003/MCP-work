@@ -87,8 +87,16 @@ def test_card_split_mid_group():
 VISA_NBSP = VISA_SPACED.replace(" ", "\u00a0")
 SSN_NARROW_NBSP = SSN.replace("-", "\u202f")
 AMEX_NB_HYPHEN = "3782\u2011822463\u201110005"
+# Autocorrect and typesetting dashes: en dash, minus sign.
+VISA_EN_DASH = VISA_SPACED.replace(" ", "\u2013")
+SSN_MINUS = SSN.replace("-", "\u2212")
+# Invisible characters between digits: zero-width space, word joiner.
+VISA_ZERO_WIDTH = VISA_SPACED[:1] + "\u200b" + VISA_SPACED[1:]
+SSN_WORD_JOINER = SSN.replace("-", "\u2060-")
+EMAIL_ZERO_WIDTH = EMAIL[:2] + "\u200b" + EMAIL[2:]
 
-ALL_SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX, VISA_NBSP, SSN_NARROW_NBSP, AMEX_NB_HYPHEN]
+ALL_SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX, VISA_NBSP, SSN_NARROW_NBSP, AMEX_NB_HYPHEN,
+               VISA_EN_DASH, SSN_MINUS, VISA_ZERO_WIDTH, SSN_WORD_JOINER, EMAIL_ZERO_WIDTH]
 
 # Every interior split point of every secret, generated per-secret so the
 # parametrization covers each one exactly to its own length -- no skipped
@@ -496,24 +504,81 @@ def test_luhn_still_filters_non_ascii_digit_runs():
     "text",
     ["card 4111\u00a01111\u00a01111\u00a01111 ok", "card 4111\u202f1111\u202f1111\u202f1111 ok",
      "card 4111\u20091111\u20091111\u20091111 ok", "ssn 123\u00a045\u00a06789 ok",
-     "amex 3782\u2011822463\u201110005 ok"],
-    ids=["nbsp-card", "narrow-nbsp-card", "thin-space-card", "nbsp-ssn", "nb-hyphen-amex"],
+     "amex 3782\u2011822463\u201110005 ok", "card 4111\u20131111\u20131111\u20131111 ok",
+     "ssn 123\u201345\u20136789 ok", "card 4111\u20121111\u20121111\u20121111 ok",
+     "ssn 123\u221245\u22126789 ok", "amex 3782\u2010822463\u201010005 ok"],
+    ids=["nbsp-card", "narrow-nbsp-card", "thin-space-card", "nbsp-ssn", "nb-hyphen-amex",
+         "en-dash-card", "en-dash-ssn", "figure-dash-card", "minus-sign-ssn", "unicode-hyphen-amex"],
 )
 def test_typographic_separators_are_recognised(text):
-    """No-break, narrow no-break and thin spaces, and the non-breaking hyphen, separate groups like a space."""
+    """Typographic spaces, the non-breaking hyphen and the substitute dashes separate groups like a space."""
     assert redact_complete(text).count(REPLACEMENT) == 1
     assert stream_through(list(text)) == redact_complete(text)
 
 
 @pytest.mark.parametrize(
     "text",
-    ["ip 192.168.001.001", "date 2026/12/11", "range 1234\u20135678\u20139012\u20133456",
-     "ssn 123\u00a045-6789"],
-    ids=["dots", "slashes", "en-dash", "mixed-ssn-separators"],
+    ["ip 192.168.001.001", "date 2026/12/11", "years 1990\u20132020", "pages 1234\u20135678",
+     "ref 1234\u20135678\u20139012\u20133456", "ssn 123\u00a045-6789", "ssn 123\u201345-6789"],
+    ids=["dots", "slashes", "en-dash-range", "en-dash-page-range", "en-dash-luhn-failure",
+         "mixed-ssn-separators", "mixed-dash-ssn"],
 )
 def test_other_punctuation_is_still_not_a_separator(text):
-    """Dots, slashes and en dashes stay non-separators, and an SSN still needs one consistent separator."""
+    """Dots and slashes are not separators, ranges and Luhn failures survive, and an SSN keeps one separator."""
     assert redact_complete(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["card 4\u200b111 1111 1111 1111 ok", "card 4111\u200b 1111\u2060 1111 1111 ok",
+     "card 4111 \u200b1111 1111 1111 ok", "ssn 1\u200b2\u200b3-4\u00ad5-6789 ok",
+     "card \ufeff4111111111111111 ok", "card 4111111111111111\u200c ok",
+     "card " + "\u200b".join("4111111111111111") + " ok",
+     "amex 3782 \u200d822463 \u200d10005 ok"],
+    ids=["inside-first-group", "before-separator", "after-separator", "ssn-mixed-invisibles",
+         "leading-bom", "trailing-zwnj", "between-every-digit", "zwj-after-separator"],
+)
+def test_invisible_characters_inside_a_number_are_seen_through(text):
+    """Zero-width and soft-hyphen characters between digits do not hide a card or SSN, streamed or not."""
+    redacted = redact_complete(text)
+    assert redacted.count(REPLACEMENT) == 1
+    assert not any(character.isdigit() for character in redacted)
+    assert stream_through(list(text)) == redacted
+    assert stream_through(split_every(text, 3)) == redacted
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["x\u200b4111111111111111 y", "4111111111111111\u200bx", "ref 4111\u200b1111 1111 1111 ok"],
+    ids=["glued-to-word-before", "glued-to-word-after", "not-a-card-layout"],
+)
+def test_invisible_characters_do_not_create_word_boundaries(text):
+    """An invisible character neither separates a number from a word nor splits a digit group."""
+    assert redact_complete(text) == text
+    assert stream_through(list(text)) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["mail jo\u200bhn.doe@example.com ok", "mail john.doe\u200d@example.com ok",
+     "mail john.doe@\u200bexample.com ok", "mail john.doe@exa\u2060mple.com ok",
+     "mail john.doe@example.\ufeffcom ok", "mail john.doe@example.c\u00adom ok"],
+    ids=["local-part", "before-at", "after-at", "domain-label", "after-dot", "tld"],
+)
+def test_invisible_characters_inside_an_email_are_seen_through(text):
+    """An invisible character anywhere in an address does not leave part of it behind."""
+    redacted = redact_complete(text)
+    assert redacted == f"mail {REPLACEMENT} ok"
+    assert stream_through(list(text)) == redacted
+    assert stream_through(split_every(text, 3)) == redacted
+
+
+def test_invisible_characters_without_pii_pass_through_unchanged():
+    """Joiner sequences in emoji and a trailing zero-width space survive streaming intact."""
+    text = "family \U0001F468\u200d\U0001F469\u200d\U0001F467 of 3, ends here\u200b"
+    assert redact_complete(text) == text
+    assert stream_through(list(text)) == text
+    assert stream_through([text]) == text
 
 
 @pytest.mark.parametrize(

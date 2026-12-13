@@ -1,5 +1,14 @@
 """End-to-end gateway benchmark: throughput, latency, and event-loop health."""
-import asyncio, os, sys, pathlib, tempfile, time, statistics
+import asyncio
+import os
+import pathlib
+import statistics
+import sys
+import tempfile
+import time
+
+import httpx
+
 # Resolve the project from this file, not the working directory, so the
 # benchmark runs correctly from anywhere.
 ROOT = pathlib.Path(__file__).resolve().parent.parent / "fde-assessment" / "task4-rate-limit-router"
@@ -7,12 +16,11 @@ sys.path.insert(0, str(ROOT))
 # Importing app.py no longer builds its module-level `app` (it is created on
 # first access), so this import opens no database; the benchmark builds its
 # own app below on a private temporary database.
-import httpx
-from app import create_app
-from providers import StubProvider
-from rate_limiter import RateLimiter
-from router import ModelRouter
-from tenants import TenantRegistry
+from app import create_app  # noqa: E402
+from providers import StubProvider  # noqa: E402
+from rate_limiter import RateLimiter  # noqa: E402
+from router import ModelRouter  # noqa: E402
+from tenants import TenantRegistry  # noqa: E402
 
 API_KEY = "k"
 # This measures gateway throughput, not admission control. The benchmark tenant
@@ -53,7 +61,9 @@ async def main(concurrency=64, total=2000):
         last = time.perf_counter()
         while not stop:
             await asyncio.sleep(0.005)
-            now = time.perf_counter(); ticks.append((now-last)*1000); last = now
+            now = time.perf_counter()
+            ticks.append((now - last) * 1000)
+            last = now
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                  base_url="http://b.test") as c:
@@ -71,9 +81,11 @@ async def main(concurrency=64, total=2000):
         t0 = time.perf_counter()
         await asyncio.gather(*[one() for _ in range(total)])
         dt = time.perf_counter() - t0
-        stop = True; await hb
+        stop = True
+        await hb
 
-    lat.sort(); ticks.sort()
+    lat.sort()
+    ticks.sort()
     print(f"concurrency={concurrency} requests={total}")
     print(f"  throughput        {total/dt:8.0f} req/s")
     print(f"  latency  p50={lat[len(lat)//2]:6.2f}ms  p95={lat[int(len(lat)*.95)]:6.2f}ms  p99={lat[int(len(lat)*.99)]:6.2f}ms  max={lat[-1]:6.2f}ms")
@@ -82,7 +94,6 @@ async def main(concurrency=64, total=2000):
     tmp.cleanup()
 
 if __name__ == "__main__":
-    import sys
     conc = int(sys.argv[1]) if len(sys.argv) > 1 else 64
     total = int(sys.argv[2]) if len(sys.argv) > 2 else 2000
     asyncio.run(main(conc, total))

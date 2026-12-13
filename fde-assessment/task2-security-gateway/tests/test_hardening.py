@@ -7,6 +7,10 @@ unbounded amount of a worker's memory or CPU with a single request.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -240,3 +244,216 @@ async def test_interactive_api_docs_are_not_served(client, path):
     """FastAPI's schema and docs pages are switched off: unauthenticated, and no client needs them."""
     response = await client.get(path)
     assert response.status_code == 404
+
+
+# --------------------------------------------------------------------------
+# Numeric settings from the environment
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("raw", ["0", "-1", "abc", "1.5", "1e6"])
+def test_an_unusable_limit_names_the_variable(monkeypatch, raw):
+    """Zero, negatives and non-integers are refused with the variable's name."""
+    monkeypatch.setenv("GATEWAY_MAX_BODY_BYTES", raw)
+    with pytest.raises(ValueError, match="GATEWAY_MAX_BODY_BYTES"):
+        gateway.env_int("GATEWAY_MAX_BODY_BYTES", 1024)
+
+
+@pytest.mark.parametrize("raw", ["", "  "])
+def test_an_empty_limit_counts_as_unset(monkeypatch, raw):
+    """``VAR=`` means not configured."""
+    monkeypatch.setenv("GATEWAY_MAX_BATCH_SIZE", raw)
+    assert gateway.env_int("GATEWAY_MAX_BATCH_SIZE", 100) == 100
+
+
+def test_a_valid_limit_is_parsed(monkeypatch):
+    """Good values parse, surrounding whitespace allowed; keep-alive may be zero."""
+    monkeypatch.setenv("GATEWAY_MAX_BATCH_SIZE", " 7 ")
+    monkeypatch.setenv("GATEWAY_MAX_KEEPALIVE", "0")
+    assert gateway.env_int("GATEWAY_MAX_BATCH_SIZE", 100) == 7
+    assert gateway.env_int("GATEWAY_MAX_KEEPALIVE", 20, minimum=0) == 0
+
+
+@pytest.mark.parametrize("raw", ["0", "0.0", "-1", "abc", "nan", "inf", "-inf"])
+def test_an_unusable_timeout_names_the_variable(monkeypatch, raw):
+    """Zero, negatives, non-numbers and non-finite values are refused with the variable's name."""
+    monkeypatch.setenv("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", raw)
+    with pytest.raises(ValueError, match="GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS"):
+        gateway.env_seconds("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", 5.0)
+
+
+@pytest.mark.parametrize(("raw", "expected"), [(" 2.5 ", 2.5), ("30", 30.0), ("0.05", 0.05), ("", 5.0)])
+def test_a_valid_timeout_is_parsed(monkeypatch, raw, expected):
+    """Fractions and whole numbers parse, whitespace allowed; empty means the default."""
+    monkeypatch.setenv("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", raw)
+    assert gateway.env_seconds("GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS", 5.0) == expected
+
+
+def test_the_configured_timeout_reaches_the_downstream_client():
+    """The variable sets the app's deadline, and the client it builds at startup uses it."""
+    code = (
+        "import asyncio, gateway\n"
+        "app = gateway.create_app()\n"
+        "async def main():\n"
+        "    async with app.router.lifespan_context(app):\n"
+        "        print(app.state.timeout_seconds, app.state.client.timeout.read)\n"
+        "asyncio.run(main())\n"
+    )
+    env = {**os.environ, "GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS": "1.5",
+           "GATEWAY_TOKEN_SECRET": "s" * 32}
+    env.pop("GATEWAY_TOKEN_SECRET_PREVIOUS", None)
+    env.pop("GATEWAY_REVOCATION_FILE", None)
+    result = subprocess.run(
+        [sys.executable, "-c", code], cwd=str(Path(gateway.__file__).parent),
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.split() == ["1.5", "1.5"]
+
+
+@pytest.mark.parametrize("name", [
+    "GATEWAY_MAX_BODY_BYTES", "GATEWAY_MAX_BATCH_SIZE",
+    "GATEWAY_MAX_CONNECTIONS", "GATEWAY_MAX_KEEPALIVE", "GATEWAY_DOWNSTREAM_TIMEOUT_SECONDS",
+])
+def test_the_gateway_will_not_load_with_a_bad_limit(name):
+    """The limits are read at import, so ``uvicorn gateway:app`` fails at startup."""
+    env = {**os.environ, name: "-1"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway"], cwd=str(Path(gateway.__file__).parent),
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode != 0
+    assert name in result.stderr
+
+
+# --------------------------------------------------------------------------
+# DOWNSTREAM_URL
+# --------------------------------------------------------------------------
+@pytest.mark.parametrize("url", [
+    "localhost:9001/mcp", "127.0.0.1:9001/mcp", "/mcp", "ftp://tools.internal/mcp",
+    "http:///mcp", "file:///etc/passwd", "ftp://svc:hunter2@tools.internal/mcp",
+])
+def test_an_unusable_downstream_url_is_refused_without_echoing_it(url):
+    """No scheme, a non-http scheme or no host is refused by name; the value itself is never repeated."""
+    with pytest.raises(ValueError, match="DOWNSTREAM_URL") as caught:
+        gateway.create_app(downstream_url=url)
+    assert "hunter2" not in str(caught.value)
+    assert "tools.internal" not in str(caught.value)
+
+
+@pytest.mark.parametrize("url", [
+    "http://127.0.0.1:9001/mcp", "https://tools.internal/mcp", "http://[::1]:9001/mcp",
+])
+def test_a_usable_downstream_url_is_kept(url):
+    """http and https URLs with a host, IPv6 included, pass through unchanged."""
+    assert gateway.create_app(downstream_url=url).state.downstream_url == url
+
+
+@pytest.mark.parametrize(("raw", "expected"), [
+    ("", gateway.DEFAULT_DOWNSTREAM_URL), ("  ", gateway.DEFAULT_DOWNSTREAM_URL),
+    (" https://tools.internal/mcp ", "https://tools.internal/mcp"),
+])
+def test_the_downstream_url_comes_from_the_environment(monkeypatch, raw, expected):
+    """An empty variable means the default; a set one is used, trimmed."""
+    monkeypatch.setenv("DOWNSTREAM_URL", raw)
+    assert gateway.create_app().state.downstream_url == expected
+
+
+def test_the_gateway_will_not_load_with_a_bad_downstream_url():
+    """``uvicorn gateway:app`` builds the app at import, so a bad URL stops it at startup."""
+    env = {**os.environ, "DOWNSTREAM_URL": "localhost:9001/mcp"}
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway"], cwd=str(Path(gateway.__file__).parent),
+        env=env, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode != 0
+    assert "DOWNSTREAM_URL" in result.stderr
+
+
+# --------------------------------------------------------------------------
+# GATEWAY_REQUIRE_AUTH_FOR_LIST
+# --------------------------------------------------------------------------
+@pytest.fixture
+async def strict_list_client(downstream_app):
+    """A gateway that requires a token for tools/list too."""
+    downstream_client = httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=downstream_app), base_url="http://downstream.internal"
+    )
+    app = gateway.create_app(
+        downstream_url=DOWNSTREAM_URL, client=downstream_client, require_auth_for_list=True
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://gateway.test"
+    ) as gateway_client:
+        async with downstream_client:
+            yield gateway_client
+
+
+async def test_strict_mode_refuses_an_anonymous_tool_listing(strict_list_client, call_log):
+    """With the switch on, discovery without a token is a 401 and never forwarded."""
+    before = call_log.count
+    response = await strict_list_client.post("/mcp", json=listing())
+    assert response.status_code == 401
+    assert response.json()["error"]["code"] == -32002
+    assert call_log.count == before
+
+
+async def test_strict_mode_still_lists_tools_for_a_valid_token(strict_list_client, viewer_token):
+    """Any valid role may list tools; strict mode only demands a token."""
+    response = await strict_list_client.post("/mcp", json=listing(), headers=bearer(viewer_token))
+    assert response.status_code == 200
+    assert response.json()["result"]["tools"]
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("true", True), ("TRUE", True), ("1", True), ("yes", True), ("on", True),
+    ("false", False), ("0", False), ("No", False), ("off", False), ("", False),
+])
+def test_env_flag_accepts_the_usual_spellings(monkeypatch, raw, expected):
+    """The common boolean spellings parse; an empty value means the default."""
+    monkeypatch.setenv("GATEWAY_REQUIRE_AUTH_FOR_LIST", raw)
+    assert gateway.env_flag("GATEWAY_REQUIRE_AUTH_FOR_LIST", False) is expected
+
+
+@pytest.mark.parametrize("raw", ["ture", "enabled", "2", "y e s"])
+def test_env_flag_refuses_anything_else(monkeypatch, raw):
+    """A typo must not silently read as false on a security switch."""
+    monkeypatch.setenv("GATEWAY_REQUIRE_AUTH_FOR_LIST", raw)
+    with pytest.raises(ValueError, match="GATEWAY_REQUIRE_AUTH_FOR_LIST"):
+        gateway.env_flag("GATEWAY_REQUIRE_AUTH_FOR_LIST", False)
+
+
+@pytest.mark.parametrize("raw,expected_rc", [("true", 0), ("ture", 1)])
+def test_the_switch_is_read_from_the_environment_at_load(raw, expected_rc):
+    """The module-level default follows the variable, and a bad value stops the load."""
+    env = {**os.environ, "GATEWAY_REQUIRE_AUTH_FOR_LIST": raw}
+    result = subprocess.run(
+        [sys.executable, "-c", "import gateway; assert gateway.REQUIRE_AUTH_FOR_LIST is True"],
+        cwd=str(Path(gateway.__file__).parent), env=env, capture_output=True, text=True,
+        timeout=60, check=False,
+    )
+    assert result.returncode == expected_rc, result.stderr
+    if expected_rc:
+        assert "GATEWAY_REQUIRE_AUTH_FOR_LIST" in result.stderr
+
+
+# --------------------------------------------------------------------------
+# Key rotation through the gateway
+# --------------------------------------------------------------------------
+async def test_the_gateway_accepts_a_previous_secret_token_during_rotation(
+    monkeypatch, client, call_log
+):
+    """A rollover does not log every client out: old tokens work until expiry."""
+    old_secret = "previous-gateway-secret-at-least-32-bytes"
+    old_token = tokens.issue("reader@example.com", "viewer", secret=old_secret.encode())
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", old_secret)
+    response = await client.post("/mcp", json=call("get_weather"), headers=bearer(old_token))
+    assert response.status_code == 200
+    assert call_log.tool_calls[-1] == "get_weather"
+
+
+async def test_the_gateway_refuses_to_start_with_a_short_previous_secret(monkeypatch, downstream_app):
+    """Startup checks the previous secret too, so a bad rollover config fails loudly."""
+    monkeypatch.setenv("GATEWAY_TOKEN_SECRET_PREVIOUS", "too-short")
+    app = gateway.create_app(downstream_url=DOWNSTREAM_URL)
+    with pytest.raises(tokens.SecretNotConfigured, match="GATEWAY_TOKEN_SECRET_PREVIOUS"):
+        async with app.router.lifespan_context(app):
+            pass

@@ -61,6 +61,12 @@ Environment:
 | `PROVIDER_MAX_CONNECTIONS` / `PROVIDER_MAX_KEEPALIVE` | `100` / `20` | Provider connection pool |
 | `RATE_LIMIT_TOKENS` | `50000` | The limiter's fallback token limit. The HTTP gateway always applies the tenant's own quota instead, so this does **not** change what `/v1/complete` admits; quotas come from `TENANTS_FILE`. |
 
+The numeric settings are checked when the app starts. A value that does not
+parse, is not finite (`nan`, `inf`), or is below its minimum stops startup with
+an error naming the variable: at least 1 for the token limit, timeout and pool
+size, 0 for keep-alive, and more than 0 for the window. An empty value counts
+as unset.
+
 The demo tenants are `key-acme` (tier `pro`: 50,000 tokens and 300 requests per
 window, 16 in flight) and `key-globex` (tier `free`: 10,000 tokens, 60 requests,
 4 in flight).
@@ -134,7 +140,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-227 tests. The window-eviction tests use an injectable clock rather than
+257 tests. The window-eviction tests use an injectable clock rather than
 `sleep(60)`. The timeout tests run against a real uvicorn server on a real
 socket — httpx's `ASGITransport` awaits the app directly, so there is no socket
 for a read timeout to fire on, and a timeout test through it would prove
