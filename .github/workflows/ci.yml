@@ -52,7 +52,7 @@ jobs:
 
       - name: Keep the generated matrix
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: assessment-results-py${{ matrix.python }}
           path: ${{ runner.temp }}/ASSESSMENT_RESULTS.md
