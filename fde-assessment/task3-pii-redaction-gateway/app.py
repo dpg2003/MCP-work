@@ -150,10 +150,38 @@ def create_app(provider=None, max_hold: int = DEFAULT_MAX_HOLD) -> FastAPI:
     return app
 
 
-app = create_app()
+def __getattr__(name: str):
+    """Build the default application the first time ``app`` is read.
+
+    ``uvicorn app:app`` needs a module attribute, but building the
+    application at import time made a plain ``import app`` do real work:
+    it read the environment, built a default tenant registry and selected an upstream provider. Anything that
+    imported this module for :func:`create_app` -- every test, the benchmarks --
+    paid for an application it never used, and once the configuration started
+    validating itself a bad environment variable raised during *import* rather
+    than at startup, which is a much harder error to place.
+
+    PEP 562 lets the attribute exist without the import performing the work. The
+    instance is cached in module globals on first access, so this runs once and
+    every later lookup is an ordinary attribute read.
+
+    Args:
+        name: Attribute being looked up.
+
+    Returns:
+        The default application, for ``app``.
+
+    Raises:
+        AttributeError: Any other attribute name.
+    """
+    if name == "app":
+        instance = create_app()
+        globals()["app"] = instance
+        return instance
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":  # pragma: no cover
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=int(os.environ.get("PORT", "8000")))
+    uvicorn.run(create_app(), host="127.0.0.1", port=int(os.environ.get("PORT", "8000")))
