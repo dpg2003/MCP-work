@@ -115,6 +115,18 @@ wait_for http://127.0.0.1:8080/healthz || exit 1
 complete() { post localhost:8080/v1/complete -H 'content-type: application/json' \
              -H 'X-API-Key: key-acme' -d '{"prompt":"hello","max_tokens":100}'; }
 
+# Prints the status alongside the body, so a label like "the 429 body" cannot
+# quietly describe a 200 -- which is exactly what it did while RATE_LIMIT_TOKENS
+# was being ignored and nothing was ever being shed.
+complete_with_status() {
+    local out status
+    out="$(curl -s -w '\n%{http_code}' -X POST localhost:8080/v1/complete \
+           -H 'content-type: application/json' -H 'X-API-Key: key-acme' \
+           -d '{"prompt":"hello","max_tokens":100}')"
+    status="$(printf '%s' "$out" | tail -n1)"
+    printf 'HTTP %s\n%s\n' "$status" "$(printf '%s' "$out" | sed '$d')"
+}
+
 echo "  healthy primary            :"; complete | sed 's/^/    /'
 post localhost:9100/_control/primary -H 'content-type: application/json' -d '{"mode":"429"}' >/dev/null
 echo "  primary 429 -> failover    :"; complete | sed 's/^/    /'
@@ -128,7 +140,7 @@ for i in 1 2 3 4; do printf '    request %d -> HTTP %s\n' "$i" \
     "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/v1/complete \
         -H 'content-type: application/json' -H 'X-API-Key: key-acme' \
         -d '{"prompt":"hello","max_tokens":100}')"; done
-echo "  the 429 body:"; complete | sed 's/^/    /'
+echo "  the next request, with its status:"; complete_with_status | sed 's/^/    /'
 echo "  readiness probe:"; curl -s -w '\n' localhost:8080/readyz | sed 's/^/    /'
 
 hr "demo complete - all services stopped"
