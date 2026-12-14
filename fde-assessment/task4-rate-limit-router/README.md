@@ -24,6 +24,8 @@ a secondary, and one standardized error shape for every failure.
 | `tests/test_concurrency.py` | The in-flight ceiling, isolation, and bookkeeping |
 | `tests/test_concurrency_e2e.py` | The gateway applies the ceiling and never leaks a slot |
 | `tests/test_tenants.py` | Key resolution, tiers, overrides, and that keys never leak |
+| `tests/test_env_limits.py` | Configuration reaches the quota the gateway consults |
+| `tests/test_import_contract.py` | Importing the module builds no application |
 | `tests/test_router.py` | Failover triggers, timeout precision, flapping, sanitisation |
 | `tests/test_circuit_breaker.py` | State transitions and traffic-driven recovery |
 | `tests/test_tokens_estimate.py` | Estimator contract and script-aware charging |
@@ -45,9 +47,28 @@ uvicorn fake_upstream:app --port 9100
 uvicorn app:app --port 8080
 ```
 
-Environment: `RATE_LIMIT_DB` (default `rate_limit.sqlite3`), `RATE_LIMIT_TOKENS`
-(50000), `RATE_LIMIT_WINDOW_SECONDS` (60), `PROVIDER_TIMEOUT_MS` (3000),
-`PRIMARY_URL`, `SECONDARY_URL`.
+Environment: `RATE_LIMIT_DB` (default `rate_limit.sqlite3`),
+`RATE_LIMIT_WINDOW_SECONDS` (60), `PROVIDER_TIMEOUT_MS` (3000), `PRIMARY_URL`,
+`SECONDARY_URL`, `TENANTS_FILE`, and `RATE_LIMIT_TOKENS`.
+
+`RATE_LIMIT_TOKENS` sets the token budget of the built-in demo tenants, which
+is the only way to ask for a budget small enough to exhaust by hand. When
+`TENANTS_FILE` is set that file is authoritative on its tenants' quotas and the
+variable is ignored, with a warning saying so — setting both and silently
+getting one of them is how an operator ends up debugging the wrong limit. An
+unparseable or non-positive value refuses to start rather than quietly running
+on a figure nobody chose.
+
+It is worth recording why this needed fixing, because the shape of the bug is
+more instructive than the bug. The variable *was* being read — into
+`RateLimiter.limit_tokens` — and then discarded on every request, because
+`_limits_for` prefers a per-tenant quota whenever one is passed and the HTTP
+path always passes one. So the knob moved nothing, the README documented it
+anyway, and the entire test suite passed, because every test that cared about
+limits injected a limiter or a quota directly and none of them went through the
+path an operator actually configures. The regression test for it
+(`tests/test_env_limits.py`) therefore sets the environment variable and nothing
+else.
 
 ```bash
 curl -sX POST localhost:8080/v1/complete \
