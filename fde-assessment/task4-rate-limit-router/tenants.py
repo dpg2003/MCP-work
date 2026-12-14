@@ -237,32 +237,84 @@ class TenantRegistry:
         return cls.from_dict(payload)
 
     @classmethod
-    def demo(cls) -> "TenantRegistry":
+    def demo(cls, tokens_per_minute: int | None = None) -> "TenantRegistry":
         """A clearly-labelled development registry, used when none is configured.
 
         Two tenants on different tiers, so the per-tenant behaviour is visible
         in the demo rather than only in the tests. The keys are obvious
         placeholders and the gateway logs a warning when this is in use.
+
+        Args:
+            tokens_per_minute: Overrides the token budget of *every* tenant
+                here, flattening the tier distinction on that one dimension.
+                This is what makes ``RATE_LIMIT_TOKENS`` mean something: with
+                no tenant file there is otherwise no way to ask for a budget
+                small enough to exhaust by hand. ``None`` keeps each tier's
+                own figure.
         """
-        return cls.from_dict(
-            {
-                "tenants": [
-                    {"tenant_id": "tenant-acme", "tier": "pro", "api_keys": ["key-acme"]},
-                    {"tenant_id": "tenant-globex", "tier": "free", "api_keys": ["key-globex"]},
-                ]
-            }
-        )
+        tenants = [
+            {"tenant_id": "tenant-acme", "tier": "pro", "api_keys": ["key-acme"]},
+            {"tenant_id": "tenant-globex", "tier": "free", "api_keys": ["key-globex"]},
+        ]
+        if tokens_per_minute is not None:
+            for entry in tenants:
+                entry["overrides"] = {"tokens_per_minute": tokens_per_minute}
+        return cls.from_dict({"tenants": tenants})
 
     @classmethod
     def from_env(cls) -> "TenantRegistry":
-        """Build from ``TENANTS_FILE``, falling back to the demo registry."""
+        """Build from ``TENANTS_FILE``, falling back to the demo registry.
+
+        ``RATE_LIMIT_TOKENS`` applies only to the fallback registry. A tenant
+        file is the authority on its own tenants' quotas, so a global token
+        figure must not silently rewrite them -- but it used to be read into
+        the limiter and then lose to every per-tenant quota, which meant the
+        documented variable had no effect on any real request at all. Honouring
+        it here, where the quota the gateway actually consults is built, is the
+        difference between a knob and a decoration.
+
+        Raises:
+            ValueError: ``RATE_LIMIT_TOKENS`` is set to something that is not a
+                positive integer. Failing loudly beats starting with a limit
+                the operator did not ask for.
+        """
+        override = cls._tokens_override()
         configured = os.environ.get("TENANTS_FILE")
         if configured:
             registry = cls.from_file(configured)
             logger.info("loaded %d tenants from %s", len(registry), configured)
+            if override is not None:
+                logger.warning(
+                    "RATE_LIMIT_TOKENS=%d is ignored because TENANTS_FILE is set; "
+                    "per-tenant quotas in %s are authoritative",
+                    override,
+                    configured,
+                )
             return registry
         logger.warning(
             "TENANTS_FILE is not set - using the built-in demo tenants. "
             "Do not run this configuration in production."
         )
-        return cls.demo()
+        if override is not None:
+            logger.info("RATE_LIMIT_TOKENS=%d applied to the demo tenants", override)
+        return cls.demo(tokens_per_minute=override)
+
+    @staticmethod
+    def _tokens_override() -> int | None:
+        """Read ``RATE_LIMIT_TOKENS``, or ``None`` when it is not set.
+
+        Raises:
+            ValueError: The variable is present but not a positive integer.
+        """
+        raw = os.environ.get("RATE_LIMIT_TOKENS")
+        if raw is None or raw.strip() == "":
+            return None
+        try:
+            value = int(raw)
+        except ValueError as exc:
+            raise ValueError(
+                f"RATE_LIMIT_TOKENS must be an integer, got {raw!r}"
+            ) from exc
+        if value < 1:
+            raise ValueError(f"RATE_LIMIT_TOKENS must be positive, got {value}")
+        return value
