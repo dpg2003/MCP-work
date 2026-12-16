@@ -17,7 +17,7 @@ VS Code, reopen in the dev container, and run one task. Nothing else needed.
 From a terminal:
 
 ```bash
-./setup.sh           # create .venv and install all four projects' dependencies
+./setup.sh           # create .venv and install all four projects' dependencies.
 ./run_tests.sh       # doc check + config check + all four test suites
 ./tools/demo.sh      # end-to-end walkthrough of all four services
 python tools/assessment/run_matrix.py   # the 54-case assessment scorecard
