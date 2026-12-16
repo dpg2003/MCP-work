@@ -21,6 +21,7 @@ a secondary, and one standardized error shape for every failure.
 | `fake_upstream.py` | Fake primary/secondary endpoints with latency and failure injection |
 | `tests/test_rate_limiter.py` | Budgets, boundaries, eviction, persistence, races |
 | `tests/test_admission.py` | Group commit matches a serial oracle under concurrency |
+| `tests/test_admission_shutdown.py` | Cancellation resolves every waiting caller rather than abandoning it |
 | `tests/test_concurrency.py` | The in-flight ceiling, isolation, and bookkeeping |
 | `tests/test_concurrency_e2e.py` | The gateway applies the ceiling and never leaks a slot |
 | `tests/test_tenants.py` | Key resolution, tiers, overrides, and that keys never leak |

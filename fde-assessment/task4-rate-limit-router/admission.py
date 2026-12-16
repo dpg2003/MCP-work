@@ -83,7 +83,8 @@ class _GroupCommitQueue:
         while not self._closed:
             try:
                 first = await self._queue.get()
-            except asyncio.CancelledError:  # pragma: no cover - shutdown
+            except asyncio.CancelledError:
+                # Cancelled while parked on an empty queue: nothing in flight to fail.
                 return
             group = [first]
             # Take everything already queued. Nothing is *waited* for: a lone
@@ -95,7 +96,9 @@ class _GroupCommitQueue:
             payloads = [item.payload for item in group]
             try:
                 results = await asyncio.to_thread(self._apply_batch, payloads)
-            except asyncio.CancelledError:  # pragma: no cover - shutdown
+            except asyncio.CancelledError:
+                # Cancelled mid-apply. These callers are owed an answer: without one
+                # they wait on a future that nothing is left alive to resolve.
                 for item in group:
                     if not item.future.done():
                         item.future.set_exception(RuntimeError("admission queue closed"))
@@ -118,10 +121,14 @@ class _GroupCommitQueue:
             self._worker.cancel()
             try:
                 await self._worker
-            except BaseException:  # pragma: no cover - shutdown
+            except BaseException:
+                # The cancellation we just requested, and anything the worker raised
+                # on its way out. Shutdown continues either way.
                 pass
             self._worker = None
-        while not self._queue.empty():  # pragma: no cover - shutdown race
+        # Anything queued that the worker never picked up. Submitted between
+        # the cancel and here, or behind a group that was still applying.
+        while not self._queue.empty():
             pending = self._queue.get_nowait()
             if not pending.future.done():
                 pending.future.set_exception(RuntimeError("admission queue closed"))
