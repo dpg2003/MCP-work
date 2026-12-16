@@ -25,6 +25,7 @@ a secondary, and one standardized error shape for every failure.
 | `tests/test_concurrency_e2e.py` | The gateway applies the ceiling and never leaks a slot |
 | `tests/test_tenants.py` | Key resolution, tiers, overrides, and that keys never leak |
 | `tests/test_env_limits.py` | Configuration reaches the quota the gateway consults |
+| `tests/test_requests_dimension_e2e.py` | The request-count budget sheds over HTTP, not just in unit tests |
 | `tests/test_import_contract.py` | Importing the module builds no application |
 | `tests/test_router.py` | Failover triggers, timeout precision, flapping, sanitisation |
 | `tests/test_circuit_breaker.py` | State transitions and traffic-driven recovery |
