@@ -31,18 +31,18 @@ Extra arguments pass through to pytest (`./run_tests.sh -x -k redact`).
 ```
 ===== documentation coverage =====
 source           239/ 239 (100.0%)  [enforced]
-test support     144/ 144 (100.0%)  [enforced]
-test functions   395/ 395 (100.0%)  [enforced]
+test support     161/ 161 (100.0%)  [enforced]
+test functions   425/ 425 (100.0%)  [enforced]
 documentation check passed
-===== task1-mcp-server =====        54 passed
-===== task2-security-gateway =====  90 passed
+===== task1-mcp-server =====        63 passed
+===== task2-security-gateway =====  99 passed
 ===== task3-pii-redaction-gateway = 277 passed
-===== task4-rate-limit-router ===== 237 passed
+===== task4-rate-limit-router ===== 250 passed
 ===== summary =====
 all suites passed
 ```
 
-**658 tests, no network access and no API key required.**
+**689 tests, no network access and no API key required.**
 
 Separately, [`ASSESSMENT_RESULTS.md`](ASSESSMENT_RESULTS.md) is the assessment
 test-case document filled in by measurement rather than by hand — all **54 of 54
@@ -59,10 +59,10 @@ pytest                    # test it
 
 | Project | Run command | Tests |
 | --- | --- | --- |
-| `task1-mcp-server` | `python server.py` | 54 |
-| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `uvicorn gateway:app --port 9000` | 90 |
+| `task1-mcp-server` | `python server.py` | 63 |
+| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `uvicorn gateway:app --port 9000` | 99 |
 | `task3-pii-redaction-gateway` | `uvicorn app:app --port 8000` | 277 |
-| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 237 |
+| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 250 |
 
 ---
 

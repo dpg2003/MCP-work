@@ -44,6 +44,7 @@ VALID_REFUND = {"customer_id": "CUST-12345", "amount": 10.0,
 def exploding_datastore(monkeypatch):
     """Make both datastore operations raise an unexpected error."""
     def boom(*args, **kwargs):
+        """Raise an error whose message carries a detail that must not leak."""
         raise RuntimeError(f"unexpected failure reading {SECRET_DETAIL}")
 
     monkeypatch.setattr(server.DATASTORE, "get_customer", boom)
