@@ -307,8 +307,16 @@ class StreamRedactor:
                 # is settled yet.
                 limit = min(limit, match.start())
                 break
-        if limit < position:  # pragma: no cover - matches are ordered
-            limit = position
+        # ``position`` only ever advances to the end of a match that finished at
+        # or before ``limit``, and the else branch above lowers ``limit`` only to
+        # the start of a later match -- which, matches being ordered and
+        # non-overlapping, is at or after ``position``. So ``position <= limit``
+        # holds on every path. This used to be a silent clamp, which would have
+        # turned a broken invariant into quietly duplicated or dropped output
+        # rather than a visible failure; the assertion fails loudly instead.
+        assert position <= limit, (
+            f"match ordering invariant broken: position={position} limit={limit}"
+        )
         out.append(buffer[position:limit])
         self._buffer = buffer[limit:]
         return "".join(out)
