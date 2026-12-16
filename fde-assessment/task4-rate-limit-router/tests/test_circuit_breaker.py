@@ -9,12 +9,12 @@ test in the suite asked the question -- which is why the defect shipped.
 
 from __future__ import annotations
 
-import asyncio
 import time
 
 import pytest
 
 from circuit_breaker import BreakerPolicy, BreakerState, CircuitBreaker
+from errors import UPSTREAM_UNAVAILABLE, GatewayError
 from providers import ProviderRejected, ProviderTimeout, StubProvider
 from router import ModelRouter
 
@@ -197,12 +197,14 @@ async def test_the_router_skips_an_open_provider_without_calling_it():
 async def test_sustained_outage_latency_stays_far_below_the_deadline():
     """The cost assertion the breaker exists to satisfy.
 
-    With a 3000 ms per-attempt deadline and a hard-down primary, a router with
-    no health state re-attempts it on *every* request, so every client waits
-    the full deadline for as long as the outage lasts. Here the breaker must
-    confine that to the first couple of requests.
+    With a per-attempt deadline and a hard-down primary, a router with no
+    health state re-attempts it on *every* request, so every client waits the
+    full deadline for as long as the outage lasts. Here the breaker must
+    confine that to the first couple of requests. Only latency relative to the
+    deadline is asserted, so a 600 ms deadline proves what a production-sized
+    3000 ms one would, without the suite sitting out two of them.
     """
-    deadline_seconds = 3.0
+    deadline_seconds = 0.6
     dead = StubProvider("primary", error=ProviderTimeout("primary", "down"),
                         delay_seconds=deadline_seconds)
     good = StubProvider("secondary", text="ok")
@@ -247,13 +249,23 @@ async def test_recovery_restores_the_primary_without_a_restart():
 
 
 async def test_a_non_retryable_rejection_does_not_open_the_circuit():
-    """A bad request must not take a healthy provider out of rotation."""
+    """A bad request must not take a healthy provider out of rotation.
+
+    Each attempt must fail with the gateway's own error for the rejection,
+    reach the primary every time (the breaker never skips it) and never fall
+    through to the secondary, which would only repeat the same bad request.
+    """
     picky = StubProvider("primary", error=ProviderRejected("primary", "400"))
-    router = ModelRouter(picky, StubProvider("secondary"), timeout_ms=500,
+    secondary = StubProvider("secondary")
+    router = ModelRouter(picky, secondary, timeout_ms=500,
                          attempts_per_provider=1,
                          breaker_policy=BreakerPolicy(failure_threshold=1,
                                                       recovery_seconds=60))
     for _ in range(5):
-        with pytest.raises(Exception):
+        with pytest.raises(GatewayError) as caught:
             await router.complete("x", 8)
+        assert caught.value.error_type == UPSTREAM_UNAVAILABLE
+        assert caught.value.details["attempts"] == ["primary:rejected"]
+    assert picky.call_count == 5
+    assert secondary.call_count == 0
     assert router.health()["providers"][0]["state"] == "closed"

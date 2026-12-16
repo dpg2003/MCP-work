@@ -105,7 +105,7 @@ TOOLS: list[types.Tool] = [
         title="Trigger refund",
         description=(
             "Issue a refund against a customer account. Requires a positive finite "
-            "amount and a reason of at least 10 non-whitespace characters."
+            "amount and a reason of at least 10 visible characters."
         ),
         input_schema=json_schema_for(TriggerRefundInput),
     ),
@@ -222,7 +222,8 @@ async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.C
     except MCPError:
         raise
     except Exception as exc:
-        # Never leak an internal traceback over the wire.
+        # Never leak an internal traceback over the wire. Exercised by
+        # tests/test_internal_errors.py with a datastore patched to raise.
         logger.exception("unhandled error in tool %s", tool_name)
         raise MCPError(code=INTERNAL_ERROR, message="Internal server error") from exc
 

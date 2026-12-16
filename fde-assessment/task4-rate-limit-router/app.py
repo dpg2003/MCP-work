@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import os
 from contextlib import asynccontextmanager
 from typing import Any
@@ -46,7 +47,7 @@ from concurrency import (
 )
 from providers import HttpModelProvider
 from tenants import Tenant, TenantRegistry
-from rate_limiter import DEFAULT_LIMIT_TOKENS, DEFAULT_WINDOW_SECONDS, RateLimiter
+from rate_limiter import DEFAULT_LIMIT_TOKENS, DEFAULT_WINDOW_SECONDS, TOO_LARGE, RateLimiter
 from router import DEFAULT_TIMEOUT_MS, ModelRouter
 from tokens_estimate import estimate_tokens
 
@@ -56,6 +57,37 @@ logger = logging.getLogger("fde.gateway")
 # stores only hashed keys and resolves them in constant time. Configure it with
 # TENANTS_FILE; with none set, a clearly-labelled demo registry is used and the
 # service logs a warning.
+
+
+def env_number(name: str, default: float, *, cast: type = int, minimum: float = 1) -> Any:
+    """Read a numeric setting from the environment, refusing values that cannot work.
+
+    ``int(os.environ.get(...))`` accepted ``0``, negatives, ``nan`` and ``inf``
+    without complaint: a zero or negative ``PROVIDER_TIMEOUT_MS`` made every
+    attempt time out instantly, so every request failed over and then 502'd,
+    and a ``nan`` window compared false everywhere. Startup now fails with the
+    variable's name instead. An empty value counts as unset.
+
+    Args:
+        name: Environment variable to read.
+        default: Value used when the variable is unset or empty.
+        cast: ``int`` or ``float``.
+        minimum: Smallest acceptable value, inclusive.
+
+    Raises:
+        ValueError: The value does not parse, is not finite, or is below ``minimum``.
+    """
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    kind = "an integer" if cast is int else "a number"
+    try:
+        value = cast(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be {kind}, got {raw!r}") from None
+    if not math.isfinite(value) or value < minimum:
+        raise ValueError(f"{name} must be {kind} >= {minimum:g}, got {raw!r}")
+    return value
 
 
 class CompleteRequest(BaseModel):
@@ -99,7 +131,15 @@ def create_app(
             if app.state.owns_client:
                 await app.state.client.aclose()
 
-    app = FastAPI(title="LLM gateway: rate limiting and model fallback", lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: they are unauthenticated, and on this
+    # gateway they would sit outside both API-key auth and rate limiting.
+    app = FastAPI(
+        title="LLM gateway: rate limiting and model fallback",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
 
     if registry is not None:
         app.state.registry = registry
@@ -116,8 +156,9 @@ def create_app(
     if limiter is None:
         limiter = RateLimiter(
             db_path=os.environ.get("RATE_LIMIT_DB", "rate_limit.sqlite3"),
-            limit_tokens=int(os.environ.get("RATE_LIMIT_TOKENS", DEFAULT_LIMIT_TOKENS)),
-            window_seconds=float(os.environ.get("RATE_LIMIT_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS)),
+            limit_tokens=env_number("RATE_LIMIT_TOKENS", DEFAULT_LIMIT_TOKENS),
+            window_seconds=env_number("RATE_LIMIT_WINDOW_SECONDS", DEFAULT_WINDOW_SECONDS,
+                                      cast=float, minimum=0.001),
         )
     # Everything downstream talks to the async, group-committing facade rather
     # than to the limiter directly, so no request ever does SQLite I/O on the
@@ -131,13 +172,13 @@ def create_app(
         # backpressure shows up as queuing rather than as collapse.
         client = httpx.AsyncClient(
             limits=httpx.Limits(
-                max_connections=int(os.environ.get("PROVIDER_MAX_CONNECTIONS", 100)),
-                max_keepalive_connections=int(os.environ.get("PROVIDER_MAX_KEEPALIVE", 20)),
+                max_connections=env_number("PROVIDER_MAX_CONNECTIONS", 100),
+                max_keepalive_connections=env_number("PROVIDER_MAX_KEEPALIVE", 20, minimum=0),
             )
         )
         app.state.owns_client = True
         app.state.client = client
-        timeout_ms = int(os.environ.get("PROVIDER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS))
+        timeout_ms = env_number("PROVIDER_TIMEOUT_MS", DEFAULT_TIMEOUT_MS)
         router = ModelRouter(
             primary=HttpModelProvider(
                 name="primary",
@@ -157,7 +198,9 @@ def create_app(
     @app.exception_handler(GatewayError)
     async def _gateway_error(request: Request, exc: GatewayError):
         """Render a deliberate gateway error in the standard shape."""
-        return JSONResponse(exc.to_payload(), status_code=exc.http_status)
+        return JSONResponse(
+            exc.to_payload(), status_code=exc.http_status, headers=exc.response_headers()
+        )
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):
@@ -170,7 +213,9 @@ def create_app(
             INVALID_REQUEST,
             details={"fields": [".".join(str(p) for p in e["loc"][1:]) for e in exc.errors()]},
         )
-        return JSONResponse(error.to_payload(), status_code=error.http_status)
+        return JSONResponse(
+            error.to_payload(), status_code=error.http_status, headers=error.response_headers()
+        )
 
     @app.exception_handler(Exception)
     async def _unexpected(request: Request, exc: Exception):
@@ -178,7 +223,9 @@ def create_app(
         error = GatewayError(INTERNAL_ERROR)
         # The traceback goes to the log, correlated by request_id. Never to the client.
         logger.exception("request_id=%s unhandled error", error.request_id)
-        return JSONResponse(error.to_payload(), status_code=error.http_status)
+        return JSONResponse(
+            error.to_payload(), status_code=error.http_status, headers=error.response_headers()
+        )
 
     @app.get("/healthz")
     async def healthz():
@@ -235,7 +282,9 @@ def create_app(
         resolved = app.state.registry.resolve(x_api_key)
         if resolved is None:
             error = GatewayError(UNAUTHENTICATED)
-            return JSONResponse(error.to_payload(), status_code=error.http_status)
+            return JSONResponse(
+            error.to_payload(), status_code=error.http_status, headers=error.response_headers()
+        )
         used = await app.state.admission.usage(resolved.tenant_id)
         return {
             "tenant": resolved.tenant_id,
@@ -292,6 +341,19 @@ def create_app(
             admission: AdmissionController = app.state.admission
             estimated = estimate_tokens(body.prompt, body.max_tokens)
             decision = await admission.try_consume(tenant, estimated, quota)
+            if decision.reason == TOO_LARGE:
+                # Larger than the whole budget: no amount of waiting admits it,
+                # so this is a client error, not a 429 with a retry hint.
+                raise GatewayError(
+                    INVALID_REQUEST,
+                    details={
+                        "reason": "request_exceeds_token_limit",
+                        "tier": resolved.tier,
+                        "limit_tokens": decision.limit_tokens,
+                        "requested_tokens": decision.requested_tokens,
+                    },
+                    request_id=request_id,
+                )
             if not decision.allowed:
                 raise GatewayError(
                     RATE_LIMIT_EXCEEDED,
@@ -308,26 +370,43 @@ def create_app(
                     },
                     request_id=request_id,
                 )
+            reservation_id = decision.reservation_id
+            if reservation_id is None:
+                # An admitted request always holds a reservation; without one
+                # there is nothing to release or reconcile, so refuse rather
+                # than route a request whose tokens would never be charged.
+                raise GatewayError(
+                    INTERNAL_ERROR, request_id=request_id,
+                    internal_detail="admission allowed a request without a reservation",
+                )
 
             try:
                 routed = await app.state.router.complete(body.prompt, body.max_tokens, request_id)
             except GatewayError:
                 # The request never produced tokens; give the budget back rather
                 # than charging a tenant for an outage that was not their fault.
-                await admission.release(decision.reservation_id)
+                await admission.release(reservation_id)
+                raise
+            except asyncio.CancelledError:
+                # The client disconnected or the server is shutting down while
+                # the provider call was in flight. CancelledError is not an
+                # Exception, so the handler below never saw it and the estimate
+                # stayed charged for the rest of the window. Shielded so a
+                # second cancellation cannot interrupt the release itself.
+                await asyncio.shield(admission.release(reservation_id))
                 raise
             except Exception as exc:
                 # A bug, not a provider failure. Caught here rather than left to the
                 # framework's handler so the reservation is still released, and so
                 # the client gets the gateway's own error shape either way.
-                await admission.release(decision.reservation_id)
+                await admission.release(reservation_id)
                 logger.exception("request_id=%s unexpected routing failure", request_id)
                 raise GatewayError(
                     INTERNAL_ERROR, request_id=request_id, internal_detail=f"{type(exc).__name__}"
                 ) from exc
 
             window_tokens = await admission.reconcile(
-                decision.reservation_id, routed.completion.tokens_used, tenant
+                reservation_id, routed.completion.tokens_used, tenant
             )
 
             payload: dict[str, Any] = {
@@ -351,39 +430,27 @@ def create_app(
     return app
 
 
-def __getattr__(name: str):
-    """Build the default application the first time ``app`` is read.
+_app: FastAPI | None = None
 
-    ``uvicorn app:app`` needs a module attribute, but building the
-    application at import time made a plain ``import app`` do real work:
-    it read the environment, built a default tenant registry and created a SQLite database in
-    whatever the current working directory happened to be. Anything that
-    imported this module for :func:`create_app` -- every test, the benchmarks --
-    paid for an application it never used, and once the configuration started
-    validating itself a bad environment variable raised during *import* rather
-    than at startup, which is a much harder error to place.
 
-    PEP 562 lets the attribute exist without the import performing the work. The
-    instance is cached in module globals on first access, so this runs once and
-    every later lookup is an ordinary attribute read.
+def __getattr__(name: str) -> Any:
+    """Build the module-level ``app`` on first access rather than at import.
 
-    Args:
-        name: Attribute being looked up.
-
-    Returns:
-        The default application, for ``app``.
-
-    Raises:
-        AttributeError: Any other attribute name.
+    ``uvicorn app:app`` and ``from app import app`` both resolve the attribute
+    through here (PEP 562), so they behave exactly as before. What changes is
+    that a bare ``import app`` -- every test module that only wants
+    ``create_app`` -- no longer opens ``rate_limit.sqlite3`` in the working
+    directory or logs the demo-tenants warning as a side effect.
     """
     if name == "app":
-        instance = create_app()
-        globals()["app"] = instance
-        return instance
+        global _app  # noqa: PLW0603 -- the lazy module attribute this hook exists to build
+        if _app is None:
+            _app = create_app()
+        return _app
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 if __name__ == "__main__":  # pragma: no cover
     import uvicorn
 
-    uvicorn.run(create_app(), host="127.0.0.1", port=int(os.environ.get("PORT", "8080")))
+    uvicorn.run(__getattr__("app"), host="127.0.0.1", port=int(os.environ.get("PORT", "8080")))

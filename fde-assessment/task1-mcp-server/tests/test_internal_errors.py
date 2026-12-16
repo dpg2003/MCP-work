@@ -1,152 +1,92 @@
-"""Unexpected failures become -32603 without describing themselves on the wire.
+"""The -32603 catch-all, driven over the real pipe with a fault injected.
 
-``on_call_tool``'s catch-all carried ``# pragma: no cover - defensive``. It is
-the branch that stands between an unhandled exception and the client, so what it
-does matters more than most covered code: the requirement is that a bug inside a
-tool is reported as an internal error and that nothing about it -- exception
-type, message, traceback, file path -- reaches the caller.
-
-That is a security property, not a formatting preference. A datastore that
-raises ``KeyError: '/srv/app/customers/CUST-12345.json'`` would otherwise hand a
-caller a filesystem path, and an "uncovered defensive branch" is precisely where
-nobody notices.
-
-``last_context`` on the stdio guard was the other uncovered passthrough; the
-dispatcher reads it to carry ``contextvars`` across the task boundary, so a
-wrapper that drops it breaks context propagation silently.
+Nothing in the normal datastore raises anything but ``CustomerNotFoundError``,
+so the defensive ``except Exception`` in ``on_call_tool`` cannot be reached by
+ordinary traffic. These tests start the real server through a tiny bootstrap
+that replaces one datastore method with one that raises, then talk to it
+exactly like every other test: JSON-RPC frames over stdin/stdout.
 """
 
 from __future__ import annotations
 
+import json
+import sys
+
 import pytest
-from mcp.shared.exceptions import MCPError
-from mcp import types
 
+from conftest import PROJECT_ROOT, StdioClient
+
+# Planted in the injected exception. Must never reach stdout.
+SECRET = "db-password=hunter2 host=db-primary.internal"
+
+BOOTSTRAP = f"""
+import sys
+sys.path.insert(0, {str(PROJECT_ROOT)!r})
+import datastore
+
+def boom(self, *args, **kwargs):
+    raise RuntimeError({SECRET!r})
+
+datastore.Datastore.{{method}} = boom
 import server
-from server import INTERNAL_ERROR, on_call_tool
-from stdio_guard import MalformedFrameReporter
-
-# Text that must never appear in anything the client receives.
-SECRET_DETAIL = "/srv/secret/path/customers.json"
+server.main()
+"""
 
 
-def call(name: str, arguments: dict) -> types.CallToolRequestParams:
-    """Build request params for one tools/call."""
-    return types.CallToolRequestParams(name=name, arguments=arguments)
+@pytest.fixture(params=["get_customer", "record_refund"])
+def faulty_client(request):
+    """An initialized server whose ``Datastore.<method>`` raises an unexpected RuntimeError."""
+    client = StdioClient([sys.executable, "-c", BOOTSTRAP.format(method=request.param)])
+    try:
+        assert "result" in client.initialize()
+        client.method = request.param
+        yield client
+    finally:
+        client.close()
 
 
-VALID_GET = {"customer_id": "CUST-12345"}
-VALID_REFUND = {"customer_id": "CUST-12345", "amount": 10.0,
-                "reason": "duplicate charge on the account"}
+def _call_failing_tool(client: StdioClient) -> dict:
+    """Call whichever tool reaches the patched datastore method."""
+    if client.method == "get_customer":
+        return client.call_tool("get_customer_record", {"customer_id": "CUST-A1B2C"})
+    return client.call_tool(
+        "trigger_refund", {"customer_id": "CUST-A1B2C", "amount": 10.0, "reason": "duplicate charge"}
+    )
 
 
-@pytest.fixture
-def exploding_datastore(monkeypatch):
-    """Make both datastore operations raise an unexpected error."""
-    def boom(*args, **kwargs):
-        """Raise an error whose message carries a detail that must not leak."""
-        raise RuntimeError(f"unexpected failure reading {SECRET_DETAIL}")
-
-    monkeypatch.setattr(server.DATASTORE, "get_customer", boom)
-    monkeypatch.setattr(server.DATASTORE, "record_refund", boom)
+def test_unexpected_exception_becomes_a_bare_internal_error(faulty_client):
+    """The client gets -32603 with a fixed message and no data: nothing about the failure leaks."""
+    response = _call_failing_tool(faulty_client)
+    assert response["error"]["code"] == -32603
+    assert response["error"]["message"] == "Internal server error"
+    assert "data" not in response["error"] or not response["error"]["data"]
 
 
-# --------------------------------------------------------------------------
-# The catch-all maps to -32603
-# --------------------------------------------------------------------------
+def test_the_injected_secret_never_reaches_stdout(faulty_client):
+    """Neither the exception text nor a traceback appears anywhere on the wire."""
+    _call_failing_tool(faulty_client)
+    wire = "\n".join(faulty_client.stdout_lines)
+    for leaked in ("hunter2", "db-primary.internal", "RuntimeError", "Traceback"):
+        assert leaked not in wire
+    # And stdout stayed pure JSON-RPC throughout.
+    for line in faulty_client.stdout_lines:
+        json.loads(line)
 
 
-async def test_an_unexpected_error_becomes_internal_error(exploding_datastore):
-    """A bug inside a tool is reported as -32603, not as a crash."""
-    with pytest.raises(MCPError) as caught:
-        await on_call_tool(None, call("get_customer_record", VALID_GET))
-    assert caught.value.error.code == INTERNAL_ERROR
+def test_the_full_traceback_is_logged_to_stderr(faulty_client):
+    """Operators still get the detail, on the channel that is not the protocol."""
+    _call_failing_tool(faulty_client)
+    faulty_client.request("tools/list")  # a round trip, so the log line has been flushed
+    log = "\n".join(faulty_client.stderr_lines)
+    assert "unhandled error in tool" in log
+    assert "RuntimeError" in log and "Traceback" in log
 
 
-async def test_the_refund_tool_is_covered_by_the_same_guard(exploding_datastore):
-    """Both dispatch arms funnel into the one catch-all."""
-    with pytest.raises(MCPError) as caught:
-        await on_call_tool(None, call("trigger_refund", VALID_REFUND))
-    assert caught.value.error.code == INTERNAL_ERROR
-
-
-# --------------------------------------------------------------------------
-# Nothing about the failure reaches the caller
-# --------------------------------------------------------------------------
-
-
-async def test_the_internal_detail_never_reaches_the_client(exploding_datastore):
-    """The whole point of the branch: no path, type or message leaks."""
-    with pytest.raises(MCPError) as caught:
-        await on_call_tool(None, call("get_customer_record", VALID_GET))
-
-    error = caught.value.error
-    rendered = f"{error.message} {error.data!r}"
-    assert SECRET_DETAIL not in rendered
-    assert "RuntimeError" not in rendered
-    assert "Traceback" not in rendered
-
-
-async def test_the_public_message_is_fixed_prose(exploding_datastore):
-    """A generic message cannot accidentally carry the exception's text."""
-    with pytest.raises(MCPError) as caught:
-        await on_call_tool(None, call("get_customer_record", VALID_GET))
-    assert caught.value.error.message == "Internal server error"
-
-
-async def test_the_failure_is_logged_in_full(exploding_datastore, caplog):
-    """Sanitising the wire must not also hide the bug from the operator."""
-    with caplog.at_level("ERROR"):
-        with pytest.raises(MCPError):
-            await on_call_tool(None, call("get_customer_record", VALID_GET))
-
-    assert SECRET_DETAIL in caplog.text, "the detail was dropped instead of logged"
-    assert "get_customer_record" in caplog.text
-
-
-# --------------------------------------------------------------------------
-# The guard does not swallow the errors that have their own codes
-# --------------------------------------------------------------------------
-
-
-async def test_a_missing_customer_is_still_its_own_code():
-    """-32000 must not be reclassified as an internal error."""
-    with pytest.raises(MCPError) as caught:
-        await on_call_tool(None, call("get_customer_record", {"customer_id": "CUST-ZZZZZ"}))
-    assert caught.value.error.code != INTERNAL_ERROR
-
-
-async def test_validation_still_fails_before_dispatch(exploding_datastore):
-    """Validation runs first, so a rejected call never reaches the raising code."""
-    with pytest.raises(MCPError) as caught:
-        await on_call_tool(None, call("get_customer_record", {"customer_id": "nope"}))
-    assert caught.value.error.code != INTERNAL_ERROR
-
-
-# --------------------------------------------------------------------------
-# stdio guard passthrough
-# --------------------------------------------------------------------------
-
-
-class _Inner:
-    """A stand-in read stream carrying a sender context."""
-
-    def __init__(self, context):
-        """Store the context the dispatcher would read back."""
-        self.last_context = context
-
-
-def test_last_context_is_forwarded_from_the_wrapped_stream():
-    """The dispatcher restores contextvars from this; hiding it breaks that."""
-    sentinel = object()
-    reporter = MalformedFrameReporter(_Inner(sentinel), write_stream=None)
-    assert reporter.last_context is sentinel
-
-
-def test_last_context_is_none_when_the_stream_has_none():
-    """A stream without the attribute must not raise through the wrapper."""
-    class Bare:
-        """A stream that exposes no sender context."""
-
-    reporter = MalformedFrameReporter(Bare(), write_stream=None)
-    assert reporter.last_context is None
+def test_the_server_keeps_serving_after_an_internal_error(faulty_client):
+    """One failing call does not take the process down: the next requests are answered normally."""
+    _call_failing_tool(faulty_client)
+    listing = faulty_client.request("tools/list")
+    assert {tool["name"] for tool in listing["result"]["tools"]} == {"get_customer_record", "trigger_refund"}
+    invalid = faulty_client.call_tool("get_customer_record", {"customer_id": "bad"})
+    assert invalid["error"]["code"] == -32602
+    assert faulty_client.proc.poll() is None

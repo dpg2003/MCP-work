@@ -84,6 +84,45 @@ def referenced_paths(text: str) -> set[Path]:
     return found
 
 
+DEPENDABOT = ".github/dependabot.yml"
+
+
+def dependabot_problems(text: str, repo: Path = REPO) -> list[str]:
+    """Check that Dependabot's pip directories are exactly the services.
+
+    Every ``fde-assessment/task*/requirements.txt`` must have its directory
+    listed, and every listed directory must hold a ``requirements.txt``, so a
+    new service cannot be left out of update PRs and a renamed one cannot
+    leave a dead entry. Only the list items under ``directories:`` are read;
+    a full YAML parser is not needed for that and is not a project dependency.
+    """
+    problems: list[str] = []
+    listed: set[str] = set()
+    in_directories = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("directories:"):
+            in_directories = True
+            continue
+        if in_directories:
+            item = re.fullmatch(r"-\s*[\"']?(/[^\"'\s]*)[\"']?", stripped)
+            if item:
+                listed.add(item.group(1).strip("/"))
+                continue
+            if stripped and not stripped.startswith("#"):
+                in_directories = False
+    expected = {
+        requirements.parent.relative_to(repo).as_posix()
+        for requirements in repo.glob("fde-assessment/task*/requirements.txt")
+    }
+    for missing in sorted(expected - listed):
+        problems.append(f"{DEPENDABOT}: pip directories do not list {missing}")
+    for extra in sorted(listed - expected):
+        if not (repo / extra / "requirements.txt").is_file():
+            problems.append(f"{DEPENDABOT}: {extra} has no requirements.txt")
+    return problems
+
+
 def check() -> list[str]:
     """Return a list of problems; empty means everything is consistent."""
     problems: list[str] = []
@@ -111,6 +150,12 @@ def check() -> list[str]:
                 if not resolved.is_dir():
                     problems.append(f"{relative}: '{entry.get('label') or entry.get('name')}' cwd not found: {cwd}")
 
+    dependabot = REPO / DEPENDABOT
+    if not dependabot.is_file():
+        problems.append(f"{DEPENDABOT}: missing")
+    else:
+        problems.extend(dependabot_problems(dependabot.read_text(encoding="utf-8")))
+
     # The MCP server the client configs point at must exist and be runnable.
     server = REPO / "fde-assessment/task1-mcp-server/server.py"
     if not server.is_file():
@@ -118,7 +163,7 @@ def check() -> list[str]:
 
     # Scripts referenced by tasks must be executable.
     for script in ("setup.sh", "run_tests.sh", "bench/run_all.sh", "tools/demo.sh",
-                   "fde-assessment/run_all_tests.sh"):
+                   "tools/typecheck.sh", "fde-assessment/run_all_tests.sh"):
         path = REPO / script
         if not path.is_file():
             problems.append(f"script missing: {script}")

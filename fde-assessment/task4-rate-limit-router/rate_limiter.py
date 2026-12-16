@@ -66,6 +66,27 @@ CREATE INDEX IF NOT EXISTS idx_token_usage_tenant_ts
 """
 
 
+# Refusal reason for a request whose estimate exceeds the tenant's entire
+# token budget. Waiting cannot help -- it would not fit in an empty window --
+# so it carries no retry_after; the HTTP layer reports it as a 400, not a 429.
+TOO_LARGE = "too_large"
+
+
+def _refusal(tokens: int, used: int, requests: int, limit_tokens: int,
+             limit_requests: int | None) -> str | None:
+    """Why a request is refused, or ``None`` if it fits both budgets.
+
+    The one rule both admission paths apply, so they cannot drift apart.
+    """
+    if tokens > limit_tokens:
+        return TOO_LARGE
+    if used + tokens > limit_tokens:
+        return "tokens"
+    if limit_requests is not None and requests + 1 > limit_requests:
+        return "requests"
+    return None
+
+
 @dataclass(frozen=True)
 class Decision:
     """Outcome of an admission check.
@@ -83,7 +104,7 @@ class Decision:
     reservation_id: int | None = None
     used_requests: int = 0
     limit_requests: int | None = None
-    reason: str | None = None   # "tokens" or "requests" when refused
+    reason: str | None = None   # "tokens", "requests" or "too_large" when refused
 
     @property
     def remaining_tokens(self) -> int:
@@ -229,14 +250,10 @@ class RateLimiter:
                 self._maybe_evict(conn, now, cutoff)
                 used, requests = self._window_usage(conn, tenant, cutoff)
 
-                refusal = None
-                if used + tokens > limit_tokens:
-                    refusal = "tokens"
-                elif limit_requests is not None and requests + 1 > limit_requests:
-                    refusal = "requests"
+                refusal = _refusal(tokens, used, requests, limit_tokens, limit_requests)
 
                 if refusal is not None:
-                    retry_after = self._retry_after(
+                    retry_after = None if refusal == TOO_LARGE else self._retry_after(
                         conn, tenant, cutoff, now, tokens, used,
                         limit_tokens=limit_tokens, by_requests=refusal == "requests",
                     )
@@ -377,11 +394,8 @@ class RateLimiter:
                     current = used[tenant]
                     requests_so_far = counts[tenant]
 
-                    refusal = None
-                    if current + tokens > limit_tokens:
-                        refusal = "tokens"
-                    elif limit_requests is not None and requests_so_far + 1 > limit_requests:
-                        refusal = "requests"
+                    refusal = _refusal(tokens, current, requests_so_far,
+                                       limit_tokens, limit_requests)
 
                     if refusal is not None:
                         decisions.append(
@@ -391,7 +405,7 @@ class RateLimiter:
                                 requested_tokens=tokens,
                                 used_tokens=current,
                                 limit_tokens=limit_tokens,
-                                retry_after_seconds=self._retry_after(
+                                retry_after_seconds=None if refusal == TOO_LARGE else self._retry_after(
                                     conn, tenant, cutoff, now, tokens, current,
                                     limit_tokens=limit_tokens,
                                     by_requests=refusal == "requests",
@@ -539,5 +553,6 @@ class RateLimiter:
             freed += row_tokens
             if freed >= need:
                 return max(0.0, round(ts + self.window_seconds - now, 3))
-        # Even emptying the window would not fit this request.
+        # Unreachable through try_consume (a request larger than the whole
+        # budget is refused as TOO_LARGE first); kept as a safe upper bound.
         return round(self.window_seconds, 3)

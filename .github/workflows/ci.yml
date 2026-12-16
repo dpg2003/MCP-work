@@ -1,0 +1,122 @@
+# Runs exactly what a reviewer is told to run locally (TESTING.md), on every
+# pull request and every push to main, so "54/54 and every suite green" is
+# checked rather than claimed. Branch pushes are covered by their pull request;
+# a plain `push:` trigger would run every job twice per PR commit (one push run,
+# one pull_request run, in different concurrency groups). Use "Run workflow"
+# (workflow_dispatch) for a branch with no PR. Nothing here needs a secret: Task 3 is pinned to its scripted
+# mock provider, and Task 2's suite sets its own test signing key.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: tests (Python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 is the dev container's interpreter; 3.14 is the newest supported.
+        python: ["3.11", "3.12", "3.13", "3.14"]
+    env:
+      LLM_PROVIDER: mock
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: fde-assessment/*/requirements.txt
+
+      - name: Install (./setup.sh)
+        run: ./setup.sh
+
+      - name: Docs gate, config check, tooling tests and all four suites
+        run: ./run_tests.sh
+
+      - name: 54-case assessment matrix
+        run: .venv/bin/python tools/assessment/run_matrix.py "$RUNNER_TEMP/ASSESSMENT_RESULTS.md"
+
+      - name: Keep the generated matrix
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: assessment-results-py${{ matrix.python }}
+          path: ${{ runner.temp }}/ASSESSMENT_RESULTS.md
+          if-no-files-found: ignore
+
+  lint:
+    name: lint (ruff)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      # Rules live in ruff.toml. The version is pinned so a ruff release that
+      # adds checks to a selected family cannot turn CI red on its own.
+      - name: ruff check
+        run: |
+          python -m pip install --quiet "ruff==0.17.7"
+          ruff check --output-format=github .
+
+  typecheck:
+    name: type check (mypy)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: fde-assessment/*/requirements.txt
+
+      # mypy needs the services' dependencies to check their imports, and
+      # lives in its own virtualenv so it cannot change what the tests run on.
+      - name: Install (./setup.sh)
+        run: ./setup.sh
+
+      - name: mypy, one service at a time
+        run: |
+          python -m venv "$RUNNER_TEMP/mypy"
+          "$RUNNER_TEMP/mypy/bin/pip" install --quiet "mypy==2.4.1"
+          MYPY="$RUNNER_TEMP/mypy/bin/mypy" tools/typecheck.sh
+
+  audit:
+    name: dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: pip-audit every pinned requirements file
+        run: |
+          python -m pip install --quiet pip-audit
+          status=0
+          for requirements in fde-assessment/*/requirements.txt; do
+            echo "== $requirements"
+            pip-audit --progress-spinner off -r "$requirements" || status=1
+          done
+          exit $status

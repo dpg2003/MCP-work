@@ -18,9 +18,14 @@ fi
 echo "===== documentation coverage ====="
 "$venv/bin/python" "$here/tools/check_docs.py" "$here/fde-assessment" || exit 1
 "$venv/bin/python" "$here/tools/check_docs.py" "$here/tools" || exit 1
+"$venv/bin/python" "$here/tools/check_docs.py" "$here/bench" || exit 1
 
 echo
 echo "===== editor / MCP configuration ====="
 "$venv/bin/python" "$here/tools/check_configs.py" || exit 1
+
+echo
+echo "===== tooling (matrix runner, config checker) ====="
+"$venv/bin/python" -m pytest -p no:cacheprovider "$here/tools/tests" || exit 1
 
 PYTHON="$venv/bin/python" "$here/fde-assessment/run_all_tests.sh" "$@"

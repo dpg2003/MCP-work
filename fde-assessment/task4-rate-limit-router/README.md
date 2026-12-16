@@ -19,12 +19,14 @@ a secondary, and one standardized error shape for every failure.
 | `errors.py` | The single client-facing error shape |
 | `tokens_estimate.py` | Pre-flight token estimation, pluggable and script-aware |
 | `fake_upstream.py` | Fake primary/secondary endpoints with latency and failure injection |
+| `tests/conftest.py` | Temporary databases, a controllable clock, and a live-server helper |
 | `tests/test_rate_limiter.py` | Budgets, boundaries, eviction, persistence, races |
 | `tests/test_admission.py` | Group commit matches a serial oracle under concurrency |
 | `tests/test_admission_shutdown.py` | Cancellation resolves every waiting caller rather than abandoning it |
 | `tests/test_concurrency.py` | The in-flight ceiling, isolation, and bookkeeping |
 | `tests/test_concurrency_e2e.py` | The gateway applies the ceiling and never leaks a slot |
 | `tests/test_tenants.py` | Key resolution, tiers, overrides, and that keys never leak |
+| `tests/test_env_settings.py` | Numeric environment settings refuse values that cannot work |
 | `tests/test_env_limits.py` | Configuration reaches the quota the gateway consults |
 | `tests/test_requests_dimension_e2e.py` | The request-count budget sheds over HTTP, not just in unit tests |
 | `tests/test_import_contract.py` | Importing the module builds no application |
@@ -42,10 +44,11 @@ See the [root README](../../README.md) for the per-function reference.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-# terminal 1 — fake primary + secondary model endpoints
+# terminal 1 (this one) — fake primary + secondary model endpoints
 uvicorn fake_upstream:app --port 9100
 
 # terminal 2 — the gateway
+source .venv/bin/activate
 uvicorn app:app --port 8080
 ```
 
@@ -79,9 +82,9 @@ curl -sX POST localhost:8080/v1/complete \
 ```
 
 ```json
-{"request_id":"req_7bcb9fdf73944962","text":"[primary] hello","provider":"primary",
- "failed_over":false,
- "usage":{"estimated_tokens":102,"actual_tokens":21,"tenant_window_tokens":21,"limit_tokens":150}}
+{"request_id":"req_c8257cf06ef841cc","text":"[primary] hello","provider":"primary","failed_over":false,
+ "tenant":{"id":"tenant-acme","tier":"pro"},
+ "usage":{"estimated_tokens":102,"actual_tokens":21,"tenant_window_tokens":21,"limit_tokens":50000,"limit_requests":300}}
 ```
 
 Drive the providers to exercise failover:
@@ -94,20 +97,45 @@ curl -sX POST localhost:9100/_control/primary -d '{"mode":"hang"}' -H 'content-t
 # next request -> times out at PROVIDER_TIMEOUT_MS, then {"provider":"secondary", ...}
 
 curl -sX POST localhost:9100/_control/secondary -d '{"mode":"500"}' -H 'content-type: application/json'
-# both down ->
+# both down (the timed-out primary is not retried; the 500 is retried once) ->
 # {"error":{"type":"upstream_unavailable",
 #           "message":"No model provider was able to serve this request",
-#           "request_id":"req_ffc26b64...",
-#           "details":{"attempts":["primary:timeout","secondary:unavailable"]}}}
+#           "request_id":"req_bccee370...",
+#           "details":{"attempts":["primary:timeout","secondary:unavailable","secondary:unavailable"]}}}
+
+# back to normal
+curl -sX POST localhost:9100/_control/primary -d '{"mode":"ok"}' -H 'content-type: application/json'
+curl -sX POST localhost:9100/_control/secondary -d '{"mode":"ok"}' -H 'content-type: application/json'
 ```
 
-Over the budget:
+Over the budget — one request whose estimate exceeds the `free` tier's *entire*
+10,000-token budget:
+
+```bash
+curl -sX POST localhost:8080/v1/complete \
+     -H 'content-type: application/json' -H 'X-API-Key: key-globex' \
+     -d '{"prompt":"hello","max_tokens":20000}'
+```
 
 ```json
-{"error":{"type":"rate_limit_exceeded","message":"Rate limit exceeded",
-          "request_id":"req_db66...","details":{"limit_tokens":150,"window_seconds":60.0,
-          "used_tokens":63,"requested_tokens":102,"retry_after_seconds":59.93}}}
+{"error":{"type":"invalid_request","message":"Invalid request",
+          "request_id":"req_161799ce...","details":{"reason":"request_exceeds_token_limit",
+          "tier":"free","limit_tokens":10000,"requested_tokens":20002}}}
 ```
+
+HTTP 400: no amount of waiting would admit it, so it is not a 429. (It used to
+be a 429 with `"retry_after_seconds":0.0`, which tells a well-behaved client to
+retry immediately, forever.) A request that fits the budget but not the
+*current* window gets HTTP 429 `rate_limit_exceeded` with `limit` set to
+`tokens` or `requests` and a `retry_after_seconds` saying when enough usage
+ages out. `max_tokens` above 32,000 is also an `invalid_request` (HTTP 400).
+
+Every error response also carries the request id as an `X-Request-Id` header,
+as successful responses do. Every 429 (window or concurrency) carries a
+standard `Retry-After` header, because generic HTTP clients, SDK retry helpers
+and proxies read the header rather than a gateway-specific JSON field. It is
+`retry_after_seconds` rounded *up* to whole seconds, minimum 1, so it never
+invites a retry before capacity is back.
 
 ## Run the tests
 
@@ -116,7 +144,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-67 tests. The window-eviction tests use an injectable clock rather than
+257 tests. The window-eviction tests use an injectable clock rather than
 `sleep(60)`. The timeout tests run against a real uvicorn server on a real
 socket — httpx's `ASGITransport` awaits the app directly, so there is no socket
 for a read timeout to fire on, and a timeout test through it would prove

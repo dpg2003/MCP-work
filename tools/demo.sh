@@ -18,14 +18,21 @@ if [ ! -x "$python" ]; then
     exit 2
 fi
 
-export GATEWAY_TOKEN_SECRET="${GATEWAY_TOKEN_SECRET:-demo-secret}"
-db="$(mktemp -u /tmp/demo-rate-limit-XXXXXX.sqlite3)"
+export GATEWAY_TOKEN_SECRET="${GATEWAY_TOKEN_SECRET:-demo-only-public-secret-never-use-in-production}"  # dev-only, >= 32 bytes
+# One private (mode 0700) directory for every scratch file, removed on exit.
+# A fixed name such as /tmp/demo-t1.err collides between concurrent runs and
+# can be pre-planted as a symlink by another local user; `mktemp -u` only
+# picks an unused name without creating it, which races the same way.
+workdir="$(mktemp -d "${TMPDIR:-/tmp}/fde-demo-XXXXXX")" || exit 2
+db="$workdir/rate-limit.sqlite3"
+tenants="$workdir/tenants.json"
+t1_stderr="$workdir/task1.stderr"
 pids=()
 
 cleanup() {
     for pid in "${pids[@]:-}"; do kill "$pid" 2>/dev/null; done
     wait 2>/dev/null
-    rm -f "$db" "$db"-wal "$db"-shm
+    rm -rf "$workdir"
 }
 trap cleanup EXIT
 
@@ -61,7 +68,7 @@ cd "$assessment/task1-mcp-server"
   echo '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"get_customer_record","arguments":{"customer_id":"CUST-ZZZZZ"}}}'
   echo 'this line is not json at all'
   sleep 1
-} | "$python" server.py 2>/tmp/demo-t1.err | while read -r line; do
+} | "$python" server.py 2>"$t1_stderr" | while read -r line; do
       echo "$line" | "$python" -c "
 import json,sys
 m = json.load(sys.stdin)
@@ -72,7 +79,7 @@ else: print(f\"  id={m.get('id')}  OK     (handshake)\")
 "
     done
 echo "  every stdout line above parsed as JSON-RPC; logs went to stderr:"
-echo "    $(head -1 /tmp/demo-t1.err)"
+echo "    $(head -1 "$t1_stderr")"
 
 # --------------------------------------------------------------------------
 hr "TASK 2 - security gateway: admin_ tools blocked without reaching downstream"
@@ -105,15 +112,27 @@ echo "   number, IP and version string are near-misses and are preserved)"
 
 # --------------------------------------------------------------------------
 hr "TASK 4 - rate limiting and failover"
+# The gateway admits against each tenant's own quota (RATE_LIMIT_TOKENS does not
+# apply to /v1/complete), so the budget step needs a tenant with a small one:
+# the two built-in demo tenants plus key-budget, a free tenant capped at 150
+# tokens per window.
+cat > "$tenants" <<'JSON'
+{"tenants": [
+  {"tenant_id": "tenant-acme", "tier": "pro", "api_keys": ["key-acme"]},
+  {"tenant_id": "tenant-globex", "tier": "free", "api_keys": ["key-globex"]},
+  {"tenant_id": "tenant-budget", "tier": "free", "api_keys": ["key-budget"],
+   "overrides": {"tokens_per_minute": 150}}
+]}
+JSON
 start "$assessment/task4-rate-limit-router" fake_upstream:app 9100
 start "$assessment/task4-rate-limit-router" app:app 8080 \
-      "RATE_LIMIT_DB=$db" "RATE_LIMIT_TOKENS=150" \
+      "RATE_LIMIT_DB=$db" "TENANTS_FILE=$tenants" \
       "PRIMARY_URL=http://127.0.0.1:9100/primary/v1/complete" \
       "SECONDARY_URL=http://127.0.0.1:9100/secondary/v1/complete"
 wait_for http://127.0.0.1:8080/healthz || exit 1
 
 complete() { post localhost:8080/v1/complete -H 'content-type: application/json' \
-             -H 'X-API-Key: key-acme' -d '{"prompt":"hello","max_tokens":100}'; }
+             -H "X-API-Key: ${1:-key-acme}" -d '{"prompt":"hello","max_tokens":100}'; }
 
 # Prints the status alongside the body, so a label like "the 429 body" cannot
 # quietly describe a 200 -- which is exactly what it did while RATE_LIMIT_TOKENS
@@ -121,7 +140,7 @@ complete() { post localhost:8080/v1/complete -H 'content-type: application/json'
 complete_with_status() {
     local out status
     out="$(curl -s -w '\n%{http_code}' -X POST localhost:8080/v1/complete \
-           -H 'content-type: application/json' -H 'X-API-Key: key-acme' \
+           -H 'content-type: application/json' -H "X-API-Key: ${1:-key-acme}" \
            -d '{"prompt":"hello","max_tokens":100}')"
     status="$(printf '%s' "$out" | tail -n1)"
     printf 'HTTP %s\n%s\n' "$status" "$(printf '%s' "$out" | sed '$d')"
@@ -135,12 +154,13 @@ post localhost:9100/_control/secondary -H 'content-type: application/json' -d '{
 echo "  both down -> one clean error (no upstream detail):"; complete | sed 's/^/    /'
 post localhost:9100/_control/primary -H 'content-type: application/json' -d '{"mode":"ok"}' >/dev/null
 post localhost:9100/_control/secondary -H 'content-type: application/json' -d '{"mode":"ok"}' >/dev/null
-echo "  exhausting a 150-token budget:"
+echo "  exhausting a 150-token budget (tenant key-budget):"
 for i in 1 2 3 4; do printf '    request %d -> HTTP %s\n' "$i" \
     "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8080/v1/complete \
-        -H 'content-type: application/json' -H 'X-API-Key: key-acme' \
+        -H 'content-type: application/json' -H 'X-API-Key: key-budget' \
         -d '{"prompt":"hello","max_tokens":100}')"; done
-echo "  the next request, with its status:"; complete_with_status | sed 's/^/    /'
+echo "  the 429 body, with the status that proves it is one:"
+complete_with_status key-budget | sed 's/^/    /'
 echo "  readiness probe:"; curl -s -w '\n' localhost:8080/readyz | sed 's/^/    /'
 
 hr "demo complete - all services stopped"

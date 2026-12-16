@@ -18,7 +18,13 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent.parent
 ASSESSMENT = REPO / "fde-assessment"
-PYTHON = str(REPO / ".venv" / "bin" / "python")
+# The interpreter running the matrix, which must already have the project's
+# dependencies (it imports httpx itself). Every service and helper process it
+# spawns uses the same one, so a run from a virtualenv other than ./.venv --
+# VENV=... is honoured by setup.sh, run_tests.sh and demo.sh -- tests the
+# services under that interpreter instead of failing, or silently testing a
+# different one, because ./.venv happens to be missing or stale.
+PYTHON = sys.executable
 
 
 @dataclass
@@ -48,8 +54,15 @@ class Runner:
 
     def record(self, number: str, name: str, measured: str,
                passed: bool | None, note: str = "") -> None:
-        """Add one measured result."""
-        self.cases.append(Case(number, name, str(measured), passed, note))
+        """Add one measured result.
+
+        ``passed`` is coerced to a real bool (``None`` stays informational).
+        A case computing its verdict as ``a and b`` can hand over ``0``, ``""``
+        or ``[]``; uncoerced, that is neither ``True`` nor ``False`` and the
+        scorecard counted it as neither passed nor failed.
+        """
+        verdict = None if passed is None else bool(passed)
+        self.cases.append(Case(number, name, str(measured), verdict, note))
 
     def serve(self, cwd: Path, target: str, port: int, env: dict | None = None) -> None:
         """Start a uvicorn app and wait until it answers."""
@@ -138,7 +151,7 @@ class StdioMCP:
         try:
             self.proc.stdin.close()
             self.proc.wait(timeout=5)
-        except Exception:  # pragma: no cover
+        except (OSError, subprocess.TimeoutExpired):  # pragma: no cover
             self.proc.kill()
         return self.proc.stderr.read()
 

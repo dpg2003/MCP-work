@@ -20,6 +20,7 @@ Upstream detail is logged against ``request_id`` and goes no further.
 
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Any
 
@@ -88,6 +89,23 @@ class GatewayError(Exception):
     def http_status(self) -> int:
         """HTTP status for this error type, defaulting to 500."""
         return _HTTP_STATUS.get(self.error_type, 500)
+
+    def response_headers(self) -> dict[str, str]:
+        """HTTP headers that accompany this error.
+
+        ``X-Request-Id`` always, matching successful responses, so a client or
+        proxy can log the id without parsing the body. ``Retry-After`` on a 429
+        that knows when capacity frees up: generic HTTP clients, SDK retry
+        helpers and proxies read the header, not a gateway-specific JSON field.
+        RFC 9110 delay-seconds is an integer, so the value is rounded *up*
+        (never invite a retry before the budget is back) and is at least 1.
+        """
+        headers = {"X-Request-Id": self.request_id}
+        retry_after = self.details.get("retry_after_seconds")
+        if (self.error_type == RATE_LIMIT_EXCEEDED
+                and isinstance(retry_after, (int, float)) and not isinstance(retry_after, bool)):
+            headers["Retry-After"] = str(max(1, math.ceil(retry_after)))
+        return headers
 
     def to_payload(self) -> dict[str, Any]:
         """Serialise to the single client-facing error shape.

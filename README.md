@@ -5,7 +5,8 @@ MCP security gateway, a streaming PII-redaction guardrail, and a
 rate-limiting/fallback router.
 
 Each lives in its own folder with its own pinned `requirements.txt`, its own
-pytest suite, and its own README.
+pytest suite, and its own README. Behaviour changes, and what to check before
+upgrading, are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ---
 
@@ -17,52 +18,122 @@ VS Code, reopen in the dev container, and run one task. Nothing else needed.
 From a terminal:
 
 ```bash
-./setup.sh           # create .venv and install all four projects' dependencies.
+./setup.sh           # create .venv and install all four projects' dependencies
 ./run_tests.sh       # doc check + config check + all four test suites
 ./tools/demo.sh      # end-to-end walkthrough of all four services
-python tools/assessment/run_matrix.py   # the 54-case assessment scorecard
-./bench/run_all.sh   # optional: reproduce the performance numbers
+.venv/bin/python tools/assessment/run_matrix.py   # the 54-case assessment scorecard
+./bench/run_all.sh   # optional: re-measure the performance numbers
 ```
 
-That is the whole setup. `run_tests.sh` runs each suite in its own process,
-continues past a failing project, names the failures, and exits non-zero.
-Extra arguments pass through to pytest (`./run_tests.sh -x -k redact`).
+That is the whole setup. `./setup.sh` needs network access: it installs the
+pinned dependencies from PyPI. `run_tests.sh` stops at once if the
+documentation or configuration check fails; after that it runs each suite in its
+own process, continues past a failing project, names the failures, and exits
+non-zero. Extra arguments pass through to every suite's pytest
+(`./run_tests.sh -x`). A filter such as `-k redact` that matches no test in some
+project makes that project's pytest exit with code 5 (no tests ran), which
+`run_tests.sh` reports as a failure: `./run_tests.sh -k redact` runs Task 3's
+matching tests and then prints `FAILED:` for the other three projects.
+
+A full run takes about a minute (measured: 56 s on four cores). Output:
 
 ```
 ===== documentation coverage =====
-source           239/ 239 (100.0%)  [enforced]
-test support     161/ 161 (100.0%)  [enforced]
-test functions   425/ 425 (100.0%)  [enforced]
+source           283/ 283 (100.0%)  [enforced]
+test support     205/ 205 (100.0%)  [enforced]
+test functions   585/ 585 (100.0%)  [enforced]
+
 documentation check passed
-===== task1-mcp-server =====        63 passed
-===== task2-security-gateway =====  99 passed
-===== task3-pii-redaction-gateway = 277 passed
-===== task4-rate-limit-router ===== 250 passed
+source            53/  53 (100.0%)  [enforced]
+test support       6/   6 (100.0%)  [enforced]
+test functions    17/  17 (100.0%)  [enforced]
+
+documentation check passed
+source            12/  12 (100.0%)  [enforced]
+test support       0/   0 (100.0%)  [enforced]
+test functions     0/   0 (100.0%)  [enforced]
+
+documentation check passed
+
+===== editor / MCP configuration =====
+configuration check passed (7 configs, all paths resolve)
+
+===== tooling (matrix runner, config checker) =====
+........................                                                 [100%]
+24 passed in 0.15s
+
+===== task1-mcp-server =====
+........................................................................ [ 98%]
+.                                                                        [100%]
+73 passed in 20.75s
+
+===== task2-security-gateway =====
+........................................................................ [ 27%]
+........................................................................ [ 54%]
+........................................................................ [ 82%]
+...............................................                          [100%]
+278 passed in 5.37s
+
+===== task3-pii-redaction-gateway =====
+........................................................................ [ 12%]
+........................................................................ [ 24%]
+........................................................................ [ 37%]
+........................................................................ [ 49%]
+........................................................................ [ 62%]
+........................................................................ [ 74%]
+........................................................................ [ 87%]
+........................................................................ [ 99%]
+.                                                                        [100%]
+583 passed in 7.93s
+
+===== task4-rate-limit-router =====
+........................................................................ [ 28%]
+........................................................................ [ 56%]
+........................................................................ [ 84%]
+.........................................                                [100%]
+257 passed in 19.88s
+
 ===== summary =====
 all suites passed
 ```
 
-**689 tests, no network access and no API key required.**
+The three documentation blocks cover `fde-assessment/`, `tools/` and `bench/`,
+in that order. The tooling block tests the matrix runner's own bookkeeping and
+the configuration checker.
+
+**1,232 service tests** (73 + 278 + 583 + 298), plus 24 tooling tests. The tests need no network access and no
+API key; only `./setup.sh` downloads anything.
 
 Separately, [`ASSESSMENT_RESULTS.md`](ASSESSMENT_RESULTS.md) is the assessment
 test-case document filled in by measurement rather than by hand — all **54 of 54
-cases pass**. Regenerate it with `python tools/assessment/run_matrix.py`.
+cases pass**. Regenerate it with `.venv/bin/python tools/assessment/run_matrix.py`
+(the project dependencies must be importable, so a bare `python` without them
+fails with `ModuleNotFoundError`). For a result that does not depend on your
+shell, run `env -u ANTHROPIC_API_KEY LLM_PROVIDER=mock .venv/bin/python
+tools/assessment/run_matrix.py`; otherwise a set `ANTHROPIC_API_KEY` switches
+Task 3's live-server cases to the real provider.
 
 ### Running one project
 
+After `./setup.sh`, activate the shared virtualenv, then work inside a project:
+
 ```bash
+source .venv/bin/activate
 cd fde-assessment/task1-mcp-server
-pip install -r requirements.txt
-python server.py          # run it
+python server.py          # run it (speaks MCP on stdin/stdout; Ctrl-D to stop)
 pytest                    # test it
 ```
 
-| Project | Run command | Tests |
+Without the virtualenv active, `python`, `uvicorn` and `pytest` resolve to
+whatever is on your `PATH`, which may lack the dependencies. Each project's
+README also shows a standalone setup from its own `requirements.txt`.
+
+| Project | Run command (from the project folder, venv active) | Tests |
 | --- | --- | --- |
-| `task1-mcp-server` | `python server.py` | 63 |
-| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `uvicorn gateway:app --port 9000` | 99 |
-| `task3-pii-redaction-gateway` | `uvicorn app:app --port 8000` | 277 |
-| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 250 |
+| `task1-mcp-server` | `python server.py` | 73 |
+| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `GATEWAY_TOKEN_SECRET=<at least 32 bytes> uvicorn gateway:app --port 9000` (no default secret; see [its README](fde-assessment/task2-security-gateway/README.md#run-it)) | 278 |
+| `task3-pii-redaction-gateway` | `uvicorn app:app --port 8000` | 583 |
+| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 298 |
 
 ---
 
@@ -125,8 +196,9 @@ traffic at all**.
   scheme per RFC 7235, case-sensitive token.
 - `gateway.authorize(message, principal, auth_failure)` — the policy in one
   function. Raises `Denied` with the code and HTTP status to use.
-- `gateway._is_privileged(tool_name)` — the exact, case-sensitive
-  `startswith("admin_")` check.
+- `gateway._is_privileged(tool_name)` — the `startswith("admin_")` check, run
+  on an NFKC-normalized, case-folded name with whitespace and invisible
+  format characters removed, so `Admin_Reset` and ` admin_x` are privileged.
 - `gateway._forward(app, payload)` — the only place that talks downstream, and
   the only place upstream failures are converted into a fixed `reason` enum.
 - `downstream.CALL_LOG` — records everything that actually arrived; the tests
@@ -148,8 +220,9 @@ response.
 
 - `redactor.StreamRedactor.feed(chunk)` — absorb a chunk, return the text that
   is now safe to emit.
-- `redactor.StreamRedactor.close()` — flush the held tail, redacted. Never
-  dropped, never emitted raw.
+- `redactor.StreamRedactor.close()` — flush the held tail through the same
+  redaction. Never dropped. A fragment that never completed a pattern (a stream
+  ending at `4111 1111 1111`) is not a match and is flushed unchanged.
 - `redactor.StreamRedactor._settled_limit()` — computes how much is safe to
   emit: the start of the trailing fragment that could still become PII, floored
   by `len(buffer) - max_hold`.
@@ -261,35 +334,48 @@ Where each requirement from the assessment brief is implemented and tested.
 ## Performance and production readiness
 
 Every change below was driven by a profile or a measurement, and every one is
-guarded by a test that fails if it is reverted. Reproduce the numbers with
+guarded by a test that fails if it is reverted. Re-measure the numbers with
 `./bench/run_all.sh`.
+
+The end-to-end gateway benchmark measures throughput, not admission control.
+`bench/bench_gateway.py` runs as its own tenant whose token, request and
+concurrency quotas sit far above the load it generates. Every limit is still
+checked on every request, but none refuses. `./bench/run_all.sh` runs the
+redaction, limiter and concurrency 4 / 16 / 64 gateway benchmarks and exits 0.
+It exits 1 with `BENCHMARKS FAILED TO RUN` only if one of them fails to run. It
+leaves no database behind. The two gateway rows below were measured before
+per-tenant quotas were added.
 
 ### Measured improvements
 
 | What | Before | After |
 | --- | --- | --- |
 | Redaction, digit-heavy content | 0.43 MB/s | **~5 MB/s** |
-| Redaction, fine-grained chunks | 0.01 MB/s | **~0.25 MB/s** |
+| Redaction, fine-grained chunks | 0.01 MB/s | **~0.3 MB/s** |
 | Redaction, ordinary prose | 4.94 MB/s | **7.72 MB/s** |
 | Redaction, PII-dense text | 1.27 MB/s | **2.11 MB/s** |
 | Rate limiter admissions | 7,080 ops/s | **18,351 ops/s** |
 | Gateway throughput (concurrency 64) | 647 req/s | **1,956 req/s** |
 | Gateway p50 / p99 latency | 95 / 152 ms | **17 / 42 ms** |
 
-> A note on these numbers: this machine drifts. Re-measuring an unchanged commit
-> hours later moved throughput by ~30%, so absolute figures are only meaningful
-> against a same-session baseline. The prose and PII-dense rows above are a
-> same-session A/B; the rest were taken across sessions and should be read as
-> orders of magnitude, not precise ratios. The durable evidence is in the
-> property tests, which assert *algorithmic* behaviour and do not depend on the
-> box at all.
+> A note on these numbers: every figure is machine-dependent, and this machine
+> drifts. Re-measuring an unchanged commit hours later moved throughput by ~30%,
+> so absolute figures are only meaningful against a same-session baseline. The
+> prose and PII-dense rows above are a same-session A/B; the rest were taken
+> across sessions and should be read as orders of magnitude, not precise
+> ratios. The fine-grained row, for example, has measured 0.31, ~0.25 and
+> 0.39 MB/s in different sessions. The durable evidence is in the property
+> tests, which assert *algorithmic* behaviour and do not depend on the box at
+> all.
 
 **Task 3 — a quadratic regex.** `find_matches` was 94% of stream time, and the
 culprit was the *email* pattern, not the card pattern: its local-part class
 includes digits, so on a long digit run the engine consumed the whole run at
 every start position then backtracked one character at a time hunting an `@`
 that was not there. Fixed with a content gate that selects the narrowest pattern
-that can still match, which is provably result-preserving.
+that can still match. It is result-preserving for every digit script: the
+probe, the patterns and the Luhn check all use `\d`, so an SSN or card written
+in full-width `１２３-４５-６７８９` is redacted too. See the Task 3 README.
 
 **Task 3 — a backtracking hold-back scan.** Once the quadratic email path was
 gone, `PARTIAL.search` — which decides how much text to hold back — became the
@@ -317,9 +403,12 @@ improves with concurrency rather than collapsing.
   downstream blip cannot trigger restarts; readiness checks the database and
   returns 503 to leave rotation.
 - **Graceful shutdown** drains in-flight admission work.
-- **Correlation ids** on every service. A streamed response commits its status
-  with the first byte, so the request id is the only thing a user can quote when
-  a stream fails — it is echoed in the header and stamped on the failure log.
+- **Correlation ids** on the Task 3 and Task 4 HTTP gateways: an `X-Request-Id`
+  header (Task 3 honours a caller-supplied one) and a `request_id` in every
+  Task 4 error body. Task 2's gateway has none beyond the JSON-RPC `id`. A
+  streamed response commits its status with the first byte, so the request id
+  is the only thing a user can quote when a stream fails — Task 3 echoes it in
+  the header and stamps it on the failure log.
 
 ### How performance is tested
 
@@ -332,12 +421,16 @@ holds on any machine:
 - the event loop keeps ticking through a 300 ms database stall;
 - batching actually occurs, and never changes an admission decision.
 
-Three optimisations touch correctness-critical code, so each is proved equivalent
-to the unoptimised path against a randomised oracle: **14,000+** inputs for the
-redaction patterns (with an independent Luhn implementation, so oracle and
-subject share no code), **25,000+** for the possessive hold-back scan, and **500**
-randomised batches for admission. Reverting the redaction optimisation fails 7 of
-its 10 property tests, including a measured 179x slowdown against an 8x threshold.
+Three optimisations touch correctness-critical code, so each is checked against
+the unoptimised path with a randomised oracle: **21,000** randomised inputs for
+the redaction patterns (with an independent Luhn implementation, so oracle and
+subject share no code; 2,000 of them mix in non-ASCII digits such as Arabic-Indic
+and fullwidth),
+**25,000+** for the possessive hold-back scan, and **500** randomised batches for
+admission. With the redaction content gate reverted, 8 of the 12 tests in
+`test_performance_properties.py` failed in a measured run; an earlier run of the
+same experiment measured 8x the input costing 58–68x the time against a 20x
+ceiling.
 
 ### Editor and MCP configuration
 
@@ -406,19 +499,26 @@ The new tests assert **costs**, not mechanisms:
 | `test_the_limiter_applies_each_tenants_own_token_budget` | per-tenant | one global limit |
 
 **On coverage exclusions.** The one that mattered is gone: no feature path is
-excluded from measurement any more. Eight remain, and they are a different
-category — three `if __name__ == "__main__"` entry points, three shutdown/
-cancellation races in the admission worker, one unreachable ordering branch,
-and one attribute passthrough. They are listed here rather than left for
-someone to find, because "it is only defensive" is exactly the reasoning that
-let a whole provider integration go untested. If one of those ever guards real
-behaviour, it needs a test, not a comment.
+excluded from measurement any more. Ten `# pragma: no cover` markers remain in
+the shipped source under `fde-assessment/`, and they are a different category —
+three `if __name__ == "__main__"` entry points (Task 2 `tokens.py`, Task 3 and
+Task 4 `app.py`), four shutdown/cancellation paths in Task 4's admission worker
+(`admission.py`), one unreachable ordering branch (Task 3 `redactor.py`), one
+attribute passthrough (Task 1 `stdio_guard.py`), and one defensive catch-all
+(Task 1 `server.py`, which turns an unexpected exception into a bare `-32603`).
+They are listed here rather than left for someone to find, because "it is only
+defensive" is exactly the reasoning that let a whole provider integration go
+untested. If one of those ever guards real behaviour, it needs a test, not a
+comment — and the `-32603` catch-all arguably does: no test drives it. (Test
+and tooling code carries four more: one in a Task 1 test, one in the root
+`conftest.py`, two in `tools/assessment/_harness.py`.)
 
 ---
 
 ## Documentation standard
 
-`tools/check_docs.py` enforces it, and `./run_tests.sh` runs it:
+`tools/check_docs.py` enforces it on `fde-assessment/`, `tools/` and `bench/`, and
+`./run_tests.sh` runs it:
 
 - **Source code: 100%.** Every module, class, function, method and property.
 - **Test support: 100%.** Fixtures and helpers describe plumbing, so their names
@@ -471,9 +571,11 @@ Each is documented in the relevant task README:
 - **Fail closed everywhere.** Unknown role claims, absent tool names, malformed
   tokens, extra tool arguments, and unparseable frames are all rejections,
   never permissive defaults.
-- **Case sensitivity is explicit.** Customer-id prefixes, tool names, and the
-  `admin_` prefix are matched case-sensitively, with the reasoning and
-  near-miss tests written down in each case.
+- **Case sensitivity is explicit.** Customer-id prefixes and tool names are
+  matched case-sensitively; the `admin_` privilege check deliberately is not
+  (case, whitespace and look-alike variants all count as privileged, the
+  fail-closed direction). The reasoning and near-miss tests are written down
+  in each case.
 - **Large inputs are rejected, never truncated.** Oversized refund amounts and
   reason strings get a clean `-32602` rather than being silently clipped.
 - **Unicode is handled at the right layer.** Task 3 redacts on `str` and
@@ -481,4 +583,7 @@ Each is documented in the relevant task README:
   multi-byte character; Task 1 validates `reason` by character count.
 - **No internal detail reaches a client.** Tasks 2, 3 and 4 each plant a stack
   trace, an internal hostname and a credential fragment in an upstream failure,
-  and assert none of it appears in the response.
+  and assert none of it appears in the response. Task 2 also rewrites a
+  JSON-RPC `error` object the downstream returns with HTTP 200: the code is
+  kept, `message` becomes the standard text for that code, and `data` is
+  dropped.

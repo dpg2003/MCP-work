@@ -6,10 +6,9 @@ import asyncio
 import time
 
 import httpx
-import pytest
 
 from app import ERROR_SENTINEL, create_app
-from conftest import EMAIL, SSN, VISA_SPACED, live_server
+from conftest import EMAIL, SSN, live_server
 from providers import MockProvider, SSEMockProvider, UpstreamStreamError
 from redactor import REPLACEMENT
 
@@ -217,6 +216,115 @@ async def test_provider_unavailable_before_any_bytes_gives_a_502():
     assert response.status_code == 502
     assert response.json()["error"]["type"] == "upstream_unavailable"
     assert "ANTHROPIC_API_KEY" not in response.text
+
+
+async def test_async_generator_provider_failing_before_its_first_chunk_gives_a_502():
+    """The real providers are async generators: their errors surface on first iteration, not on the call.
+
+    This is the shape that matters in production. Before the gateway awaited
+    the first chunk, this path returned 200 with only the error sentinel.
+    """
+    async with build_client(MockProvider(chunks=["never sent"], fail_after=0,
+                                         failure=UpstreamStreamError("conn refused db-1.internal"))) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 502
+    assert response.json()["error"]["type"] == "upstream_unavailable"
+    assert "db-1.internal" not in response.text
+    assert ERROR_SENTINEL not in response.text
+
+
+async def test_real_anthropic_provider_without_an_api_key_gives_a_502(monkeypatch):
+    """The production provider with no key configured: a clean 502, and the key name does not leak."""
+    from providers import AnthropicProvider
+
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    async with build_client(AnthropicProvider()) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 502
+    assert response.json()["error"]["type"] == "upstream_unavailable"
+    assert "ANTHROPIC_API_KEY" not in response.text
+
+
+async def test_unexpected_exception_before_the_first_chunk_gives_a_sanitized_502():
+    """A non-provider exception type before any output is still a 502 with nothing internal in it."""
+    async with build_client(MockProvider(chunks=["x"], fail_after=0,
+                                         failure=RuntimeError("password=hunter2"))) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 502
+    for secret in ("hunter2", "RuntimeError", "Traceback"):
+        assert secret not in response.text
+
+
+async def test_empty_upstream_stream_is_a_200_with_an_empty_body():
+    """No chunks at all is a successful, empty response, not an error."""
+    async with build_client(MockProvider(chunks=[])) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 200
+    assert response.text == ""
+
+
+async def test_first_chunk_is_not_lost_by_priming():
+    """The chunk awaited before the response starts is still delivered, in order, and still redacted."""
+    async with build_client(MockProvider(chunks=["mail john.do", "e@example.com now"])) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 200
+    assert response.text == f"mail {REPLACEMENT} now"
+
+
+async def test_upstream_failure_mid_card_number_does_not_leak_the_digits():
+    """The upstream dies after half a card number: the client sees a mask and the sentinel, not the digits."""
+    provider = MockProvider(chunks=["your card is 4111 1111", " 1111 1111"], fail_after=1)
+    async with build_client(provider) as client:
+        response = await client.post("/v1/generate", json={"prompt": "x"})
+    assert response.status_code == 200
+    assert response.text == f"your card is {REPLACEMENT}{ERROR_SENTINEL}"
+    assert "4111" not in response.text
+
+
+async def test_client_disconnect_with_a_held_back_tail_closes_cleanly():
+    """Closing the stream early (a client disconnect) must not raise, even with text held back.
+
+    The tail flush used to sit in a ``finally``, so closing the generator while
+    the redactor held a partial card number yielded during GeneratorExit and
+    raised "async generator ignored GeneratorExit". The provider's own
+    generator must also be closed, so its connection is released.
+    """
+    from app import redacted_stream
+
+    closed = []
+
+    async def provider_stream():
+        """Two chunks with a card number split between them; records being closed."""
+        try:
+            yield "hello there, card 4111 1111"
+            yield " 1111 1111 done"
+        finally:
+            closed.append(True)
+
+    gen = redacted_stream(provider_stream())
+    first = await anext(gen)
+    assert first == b"hello there, card "  # the card digits are held back
+    await gen.aclose()  # raised RuntimeError before the fix
+    assert closed == [True]
+
+
+async def test_normal_completion_still_closes_the_provider_generator():
+    """On a clean finish the provider generator is closed too, and the full redacted text is produced."""
+    from app import redacted_stream
+
+    closed = []
+
+    async def provider_stream():
+        """A card number split across chunks; records being closed."""
+        try:
+            yield "card 4111 1111"
+            yield " 1111 1111 done"
+        finally:
+            closed.append(True)
+
+    body = b"".join([part async for part in redacted_stream(provider_stream())])
+    assert body.decode() == f"card {REPLACEMENT} done"
+    assert closed == [True]
 
 
 # --------------------------------------------------------------------------

@@ -15,14 +15,20 @@ import string
 import pytest
 
 from conftest import AMEX, EMAIL, MASTERCARD, SSN, VISA, VISA_SPACED
-from redactor import DEFAULT_MAX_HOLD, PARTIAL, _partial_prefix_start
+from redactor import CARD, DEFAULT_MAX_HOLD, PARTIAL, _partial_prefix_start
 
-# The original, backtracking form. Kept here as the oracle only.
+# The original, backtracking form. Kept here as the oracle only. Invisible
+# characters may follow any character of a match, or stand alone at the end.
+_SEP = r"[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]"
+_INVISIBLE = r"[\u00ad\u200b\u200c\u200d\u2060\ufeff]"
+_DIGIT = rf"(?:\d{_INVISIBLE}*)"
+_SEPARATOR = rf"(?:{_SEP}{_INVISIBLE}*)"
 REFERENCE = re.compile(
     r"(?:"
-    r"[A-Za-z0-9._%+\-]+(?:@[A-Za-z0-9.\-]*)?"
-    r"|\d{1,3}(?:[- ]\d{0,2}(?:[- ]\d{0,4})?)?"
-    r"|\d(?:[ -]?\d)*[ -]?"
+    rf"(?:[A-Za-z0-9._%+\-]{_INVISIBLE}*)+(?:@{_INVISIBLE}*(?:[A-Za-z0-9.\-]{_INVISIBLE}*)*)?"
+    rf"|{_INVISIBLE}*{_DIGIT}{{1,3}}(?:{_SEPARATOR}{_DIGIT}{{0,2}}(?:{_SEPARATOR}{_DIGIT}{{0,4}})?)?"
+    rf"|{_INVISIBLE}*{_DIGIT}(?:{_SEPARATOR}?{_DIGIT})*{_SEPARATOR}?"
+    rf"|{_INVISIBLE}+"
     r")\Z"
 )
 
@@ -35,7 +41,7 @@ def reference_start(text: str) -> int:
 
 def settled_limit(text: str, start: int, max_hold: int = DEFAULT_MAX_HOLD) -> int:
     """The value ``StreamRedactor._settled_limit`` derives from a partial start."""
-    return min(max(max(0, len(text) - max_hold), start), len(text))
+    return min(max(0, len(text) - max_hold, start), len(text))
 
 
 def assert_equivalent(text: str, max_hold: int = DEFAULT_MAX_HOLD) -> None:
@@ -70,10 +76,33 @@ def test_every_prefix_of_every_secret_matches(secret):
         assert_equivalent("some prose " + secret[:length])
 
 
+@pytest.mark.parametrize(
+    "card",
+    [
+        "6205500000000000004",        # unseparated, 19
+        "4111 1111 1111 1111",        # 4-4-4-4
+        "4111-1111-1111-1111",
+        "4222 2222 2222 2",           # 4-4-4-1
+        "6205 5000 0000 0000 004",    # 4-4-4-4-3
+        "6205-5000-0000-0000-004",
+        "3782 822463 10005",          # 4-6-5
+        "3056-930902-5904",           # 4-6-4
+    ],
+)
+def test_hold_back_covers_every_prefix_of_every_card_layout(card):
+    """No prefix of any accepted card layout is emitted early: the hold-back always starts at or before the card."""
+    assert re.fullmatch(CARD, card), "not an accepted layout"
+    prose = "card on file: "
+    for length in range(1, len(card) + 1):
+        text = prose + card[:length]
+        assert _partial_prefix_start(text) <= len(prose), repr(text)
+        assert_equivalent(text)
+
+
 # --------------------------------------------------------------------------
 # Randomised
 # --------------------------------------------------------------------------
-ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀"
+ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011\u2013\u2212" + "\u200b\u2060"
 
 
 def test_random_strings_match_the_backtracking_form():

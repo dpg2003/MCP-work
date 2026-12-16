@@ -52,6 +52,62 @@ async def test_a_caller_supplied_request_id_is_honoured():
                 pass
 
 
+@pytest.mark.parametrize(
+    "supplied",
+    [
+        "x" * 129,
+        "",
+        "req with spaces",
+        "req\u00e9",                       # non-ASCII (latin-1 decoded header byte)
+        "req;rm",
+        "req\x00nul",
+    ],
+    ids=["too-long", "empty", "spaces", "non-ascii", "semicolon", "nul"],
+)
+async def test_an_unsafe_caller_request_id_is_replaced(supplied):
+    """A caller id that is too long or carries unsafe characters is swapped for a generated one."""
+    async with build_client(MockProvider(chunks=["hello"])) as client:
+        async with client.stream(
+            "POST", "/v1/generate", json={"prompt": "x"},
+            headers=[(REQUEST_ID_HEADER.encode(), supplied.encode("latin-1"))],
+        ) as response:
+            request_id = response.headers[REQUEST_ID_HEADER]
+            async for _ in response.aiter_bytes():
+                pass
+    assert re.fullmatch(r"req_[0-9a-f]{16}", request_id), request_id
+
+
+@pytest.mark.parametrize(
+    "supplied",
+    ["x" * 128, "4bf92f3577b34da6a3ce929d0e0e4736", "00-4bf92f3577b34da6-00f067aa0ba902b7-01",
+     "abc.def_ghi:jkl-mno"],
+    ids=["max-length", "trace-id", "traceparent", "punctuation"],
+)
+async def test_a_well_formed_caller_request_id_is_kept(supplied):
+    """Ordinary trace and request id formats pass validation unchanged."""
+    async with build_client(MockProvider(chunks=["hello"])) as client:
+        async with client.stream(
+            "POST", "/v1/generate", json={"prompt": "x"}, headers={REQUEST_ID_HEADER: supplied}
+        ) as response:
+            assert response.headers[REQUEST_ID_HEADER] == supplied
+            async for _ in response.aiter_bytes():
+                pass
+
+
+def test_a_newline_in_a_caller_request_id_cannot_reach_the_logs():
+    """CR/LF would forge log lines; the validator refuses both, so they never get as far as a logger.
+
+    Checked on the function directly: an HTTP client will not even send a
+    header containing a raw newline, but a misbehaving proxy might.
+    """
+    from app import resolve_request_id
+
+    for supplied in ("req\nINFO forged line", "req\r\nX-Evil: 1", "\n"):
+        assert resolve_request_id(supplied) != supplied
+        assert re.fullmatch(r"req_[0-9a-f]{16}", resolve_request_id(supplied))
+    assert re.fullmatch(r"req_[0-9a-f]{16}", resolve_request_id(None))
+
+
 async def test_request_ids_are_unique_across_requests():
     """Ids do not repeat, so they can actually identify a single request."""
     seen = set()
@@ -120,3 +176,11 @@ async def test_prompt_over_the_cap_is_rejected_rather_than_truncated():
     async with build_client(MockProvider(chunks=["ok"])) as client:
         response = await client.post("/v1/generate", json={"prompt": "x" * 100_001})
     assert response.status_code == 422
+
+
+@pytest.mark.parametrize("path", ["/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect"])
+async def test_interactive_api_docs_are_not_served(path):
+    """FastAPI's schema and docs pages are switched off: unauthenticated, and no client needs them."""
+    async with build_client(MockProvider()) as client:
+        response = await client.get(path)
+    assert response.status_code == 404

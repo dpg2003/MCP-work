@@ -14,11 +14,12 @@ pattern is split across chunk boundaries, and without buffering the response.
 | `tests/conftest.py` | PII samples, chunking helpers, and a live-server context manager |
 | `tests/test_redactor.py` | Split-point coverage, false positives, unicode, memory bounds, the differential oracle |
 | `tests/test_gateway_stream.py` | HTTP streaming, TTFT, upstream failures |
-| `tests/test_pattern_equivalence.py` | The combined pattern matches what the individual patterns do |
-| `tests/test_partial_equivalence.py` | The hold heuristic never settles text a full match would redact |
-| `tests/test_performance_properties.py` | Throughput scaling and the absence of quadratic backtracking |
-| `tests/test_anthropic_contract.py` | The real provider's streaming contract, against a stubbed SDK |
-| `tests/test_observability.py` | Request logging and redaction counters |
+| `tests/test_pattern_equivalence.py` | The narrowed match path against the full alternation |
+| `tests/test_partial_equivalence.py` | The possessive hold-back regex against its backtracking form |
+| `tests/test_performance_properties.py` | Linear scaling and bounded buffers, without absolute timings |
+| `tests/test_anthropic_contract.py` | The real `AnthropicProvider.stream` against a stub of the SDK surface |
+| `tests/test_observability.py` | Request ids on responses and on the failure log; the prompt-size cap |
+| `tests/test_auth.py` | The optional `X-API-Key` check: 401s, ordering before validation, env configuration |
 | `tests/test_import_contract.py` | Importing the module builds no application |
 
 See the [root README](../../README.md) for the per-function reference.
@@ -29,8 +30,14 @@ See the [root README](../../README.md) for the per-function reference.
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 
-uvicorn app:app --port 8000            # LLM_PROVIDER defaults to "mock"
+uvicorn app:app --port 8000   # mock upstream unless ANTHROPIC_API_KEY is set
 ```
+
+With `LLM_PROVIDER` unset, the provider follows the environment: a set
+`ANTHROPIC_API_KEY` selects the real Anthropic provider, otherwise the scripted
+mock is used and a warning is logged. Set `LLM_PROVIDER=mock` to force the mock.
+Already ran `../../setup.sh`? Use `source ../../.venv/bin/activate` instead of
+the first two lines.
 
 ```bash
 curl -sN -X POST localhost:8000/v1/generate \
@@ -55,9 +62,40 @@ To use the real Anthropic API instead:
 ```bash
 export LLM_PROVIDER=anthropic
 export ANTHROPIC_API_KEY=sk-ant-...
-export ANTHROPIC_MODEL=claude-sonnet-5   # optional
+export ANTHROPIC_MODEL=claude-opus-5-5   # optional; this is the default
 uvicorn app:app --port 8000
 ```
+
+The request uses the beta Messages stream with **server-side refusal fallback**
+turned on (`fallbacks: "default"`, beta `server-side-fallback-2026-07-01`). If
+the model's safety classifiers decline a request, the API re-runs it on a
+fallback model chosen by refusal category, within the same call, rather than
+the stream just stopping. It is only sent for models that accept it (Claude
+Opus 5.5, Opus 5, Sonnet 5.5, and the Fable and Mythos 5.1/5.2 models). Set
+`ANTHROPIC_FALLBACKS=off` to disable it. Fallback runs are billed at the
+fallback model's rates. This path is covered by contract tests against a stub
+of the SDK surface, but not run against the live API here, because there was
+no key.
+
+### Requiring an API key
+
+Unset, `/v1/generate` is open, and startup logs a warning: anyone who can reach
+an open gateway can spend the upstream provider's budget. Set
+`PII_GATEWAY_API_KEY` to require that value in an `X-API-Key` header, the same
+header the Task 4 gateway uses:
+
+```bash
+export PII_GATEWAY_API_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
+uvicorn app:app --port 8000
+curl -sN -X POST localhost:8000/v1/generate -H "X-API-Key: $PII_GATEWAY_API_KEY" \
+     -H 'content-type: application/json' -d '{"prompt":"hi"}'
+```
+
+A missing or wrong key gets a `401` with `{"error": {"type": "unauthorized",
+...}}`, its request id and `WWW-Authenticate: X-API-Key`. The check runs before
+body validation (so an unauthenticated caller never sees the schema in a 422)
+and before the provider is called. The comparison is constant-time. `/healthz`
+stays open for probes.
 
 ## Run the tests
 
@@ -66,7 +104,7 @@ pip install -r requirements.txt
 pytest
 ```
 
-170 tests, no network and no API key required.
+577 tests, no network and no API key required.
 
 ## How the sliding buffer works
 
@@ -88,20 +126,35 @@ For each chunk:
    - with `len(buffer) - max_hold` as a floor, capping how much can ever be
      held.
 3. Redact every match ending at or before `emit_limit`. Matching runs against
-   the **whole** buffer, so `\b` and neighbouring context are evaluated
-   correctly, but only settled matches are substituted.
-4. Emit `buffer[:emit_limit]`; keep the rest.
+   the **whole** buffer plus the last character already consumed, so `\b` and
+   neighbouring context are evaluated exactly as in the complete text, but
+   only settled matches are substituted. (Without that one character,
+   `café` + `4111111111111111` was redacted when streamed but not in one pass:
+   the start of the buffer looked like a word boundary.)
+4. Emit `buffer[:emit_limit]`; keep the rest, and remember its last consumed
+   character as the next drain's context.
 
-`close()` sets `emit_limit = len(buffer)`: the tail is redacted and flushed. It
-is never dropped, and never emitted raw — including when the upstream stream
-died mid-PII, which the tests cover explicitly.
+`close()` sets `emit_limit = len(buffer)`: the tail goes through the same
+redaction and is flushed. It is never dropped. But redaction only replaces
+*complete* matches, so a fragment that never became one is flushed as-is. That
+happens when the stream ends, or the upstream dies, partway through a token:
+`"Her card is 4111 1111 1111"` and `"SSN 123-45-67"` reach the client
+unchanged, followed by the error sentinel if the upstream failed.
+`tests/test_redactor.py` asserts this on purpose
+(`test_stream_ending_with_a_truncated_pattern_flushes_it_unmodified`). A
+fragment that does not complete a pattern is not PII by these patterns, but it
+can be the leading digits of a real card or SSN.
 
 ### Guarantees
 
 - **Split width.** Any PII token up to `max_hold` characters (default **256**)
   is redacted no matter how it is split — including one character per chunk.
   Tests assert this at every split point of every secret, and character by
-  character.
+  character. SSNs and cards are always within that (cards are at most 23
+  characters). Emails are not: the email pattern has no length cap, so an
+  address longer than `max_hold` has its leading characters emitted before it
+  completes. A 300-character local part streamed one character at a time
+  leaked its first 54 characters when measured.
 - **Memory.** `len(buffer) <= max_hold + len(largest chunk)`, independent of
   stream length. Asserted two ways: a buffer high-water-mark invariant over a
   1 MB stream (including an adversarial all-digit flood, which would grow an
@@ -120,10 +173,37 @@ reviews the transcript — but redacting the answer the user asked for. So:
 - **SSN** requires the `3-2-4` grouping with a consistent explicit separator. A
   bare 9-digit run is a product code far more often than an SSN, so
   `123456789` is left alone.
-- **Cards** are 13–19 digits with single optional space/hyphen separators, then
-  a **Luhn** checksum. That is what stops a 16-digit order number being redacted.
-  Dots are not accepted as separators, so `192.168.1.1` and `v1.2.3` cannot
-  match.
+- **Cards** are 13–19 digits, unseparated or in a standard grouping — 4-4-4-4
+  with an optional 1–3 digit fifth group, 4-4-4-x, or Amex/Diners 4-6-x — with
+  a single separator between groups (mixing them is fine; 8-8 is not a
+  card layout and is not matched), then a **Luhn** checksum. That is what
+  stops a 16-digit order number being redacted. Fixed groups stop a card
+  absorbing a neighbouring expiry, CVV or quantity (`4111 1111 1111 1111 12/28`),
+  and a candidate that fails Luhn never hides a card it overlaps: the scanner
+  tries its 16-digit reading, then resumes one character in rather than after
+  it, so `1234 4111 1111 1111 1111` is still caught. Dots are not accepted as
+  separators, so `192.168.1.1` and `v1.2.3` cannot match.
+- **Separators** (SSNs and cards) are a space or hyphen, or the typographic
+  forms used to keep a number on one line: no-break space (U+00A0), narrow
+  no-break space (U+202F), thin space (U+2009) and non-breaking hyphen
+  (U+2011). So are the dashes typesetting and autocorrect substitute for a
+  typed hyphen: hyphen (U+2010), figure dash (U+2012), en dash (U+2013) and
+  minus sign (U+2212). `4111 1111 1111 1111` written with no-break spaces, or
+  `123–45–6789` with en dashes, is caught. A two-ended range such as
+  `1990–2020` is not a card or SSN shape and is left alone. Dots, slashes and
+  em dashes are not separators.
+- **Invisible characters** (soft hyphen, zero-width space, zero-width
+  non-joiner and joiner, word joiner, zero-width no-break space) after any
+  character of a card, SSN or email are seen through and redacted with it, so
+  `4\u200b111 1111 1111 1111` cannot slip past by looking like a card while not
+  matching as one. They are ignored, not treated as separators:
+  `4111\u200b1111 1111 1111` reads as 8-4-4 and is not a card layout. Nor do
+  they create a word boundary, so `x\u200b4111111111111111` is treated like
+  `x4111111111111111`. Each one counts toward the `max_hold` window, so a
+  number padded past 256 characters loses the split-width guarantee. Text with
+  no invisible character runs the original patterns: the extra handling costs
+  nothing on it. Emails get the same treatment: `jo\u200bhn@example.com` is
+  redacted whole, not as `jo` plus `hn@example.com`.
 - **Emails** require a dot-separated TLD of 2–63 letters, so `user@localhost`
   and `@mentions` do not match.
 
@@ -151,8 +231,33 @@ one sanitized sentinel, and closes:
 
 A clean close, not a hang, carrying no provider detail. Tests plant a password
 and an internal hostname in the upstream exception and assert neither reaches
-the client. A provider that fails *before* any bytes are sent still gets a
-proper `502` with a structured error body.
+the client.
+
+The held-back tail on a failed stream is not the end of the text; it is where
+the upstream died, possibly halfway through a card number. So on failure the
+trailing fragment is replaced with `[REDACTED]` when it looks like PII in
+progress, meaning it contains an `@` or at least 5 digits: `card 4111 1111`
+becomes `card [REDACTED]`. A short fragment such as `2024` or a plain word is
+still flushed verbatim. A *successful* stream is unaffected and stays
+byte-identical to redacting the complete text in one pass.
+
+A provider that fails *before* producing its first chunk gets a proper `502`
+with a structured error body instead. Providers are async generators, so an
+error like a missing `ANTHROPIC_API_KEY` only surfaces on the first iteration;
+the gateway therefore awaits the first chunk before it commits a status. (An
+earlier version checked only the `stream()` call itself, which never raises
+for a generator, so in production that path returned a 200 holding nothing but
+the sentinel.) Waiting for the first chunk does not delay the first byte: the
+response had nothing to send before that chunk anyway.
+
+A **refusal** (`stop_reason: "refusal"`, meaning the model, and any fallback
+model, declined) is reported separately because it is a decision about the
+prompt, not an outage. Before any text it gets `422` with error type
+`request_refused` rather than a `502`. After text has started it ends the
+stream with the same sentinel as any other mid-stream failure, with held-back
+PII masked. Neither case passes the API's refusal category or explanation to
+the client. Before this, a refusal looked like a normal, possibly empty,
+answer.
 
 ## Performance
 
@@ -165,9 +270,13 @@ character at a time looking for an `@` that was not there — quadratic.
 | Workload | Before | After |
 | --- | --- | --- |
 | Digit-heavy, 70-char chunks | 0.43 MB/s | **5.24 MB/s** |
-| Prose, 1-char chunks | 0.01 MB/s | **0.31 MB/s** |
+| Prose, 1-char chunks | 0.01 MB/s | **~0.3 MB/s** |
 | Prose, 70-char chunks | 4.66 MB/s | **6.53 MB/s** |
 | Single scan of a 326-char digit buffer | 161 µs | **6 µs** |
+
+All throughput figures are machine-dependent; compare them only within one
+session. The 1-char row, for example, has measured 0.31, ~0.25 and 0.39 MB/s
+in different sessions. `../../bench/run_all.sh` re-measures them.
 
 A second round then addressed the hold-back scan, which had become the
 bottleneck once the quadratic path was gone. `PARTIAL` is anchored to the end of
@@ -187,26 +296,46 @@ original backtracking one over 25,000+ randomised inputs, every prefix of every
 test secret, and buffers longer than the hold-back window.
 
 The fix is a *content gate*, not a rewritten regex: an email cannot match text
-containing no `@`, and neither SSNs nor cards can match text containing no digit,
-so `_pattern_for` selects the narrowest variant that can still match. Dropping an
-alternative that provably cannot match anywhere cannot change the result.
+containing no `@`, and neither SSNs nor cards can match text containing no
+digit, so `_pattern_for` selects the narrowest variant that can still match.
+Dropping an alternative that cannot match anywhere cannot change the result.
 
-A possessive-quantifier rewrite was considered and rejected: it silently breaks
-a real case. In `"4111111111111111 2222"` the engine must backtrack to find the
-16-digit card, and `{12,18}+` would take 19 digits, fail the trailing `\b`, and
-match nothing.
+**Unicode digits.** "Digit" means `\d` throughout: in the SSN and card
+patterns, in the gate's probe, in the digit-stripping before the 13–19 length
+check, and in the Luhn arithmetic (`int()`, not `ord(c) - 48`). So
+`SSN １２３-４５-６７８９` (full-width), Arabic-Indic and Devanagari numbers are
+redacted exactly like their ASCII forms, and a Luhn-failing full-width order
+number is left alone like an ASCII one. The probe used to be ASCII `[0-9]`,
+which let text whose only digits were non-ASCII skip the numeric scan. The
+equivalence suite now includes non-ASCII-digit templates in three scripts and
+2,000 random mixed-digit strings.
+
+A possessive-quantifier rewrite was considered and rejected while the card
+pattern was still `\b\d(?:[ -]?\d){12,18}\b`. In `"4111111111111111 2222"` that
+pattern has to backtrack to find the 16-digit card; `{12,18}+` would have taken
+19 digits across the space, failed the trailing `\b`, and matched nothing. The
+current `CARD` uses fixed group sizes (see *Avoiding false positives*), so that
+example no longer applies to it. The content gate is what shipped either way.
 
 **This is an optimisation applied to a security control, so it is held to a
 higher bar than "the other tests still pass."** `tests/test_pattern_equivalence.py`
-compares the narrowed path against the unoptimised full alternation over 14,000+
+compares the narrowed path against the unoptimised full alternation over 21,000
 randomised inputs — random strings, compositions of real PII and near-misses,
-adversarial `@` placements in digit runs, and every card-length boundary — using
+digit runs around the card window, adversarial `@` placements in digit runs,
+cards glued to random digit groups, and strings mixing in non-ASCII digits —
+plus every card-length boundary and the non-ASCII-digit templates, using
 an independent Luhn implementation in the oracle so the two share no code path.
 
 `tests/test_performance_properties.py` guards the algorithmic behaviour without
 depending on absolute timings (throughput numbers belong in `bench/`, where a
-noisy CI box cannot fail a build). Reverting the optimisation fails 7 of its 10
-tests, including a measured 179× slowdown against an 8× threshold.
+noisy CI box cannot fail a build). With the content gate reverted
+(`_pattern_for` always returning the full alternation), 8 of its 12 tests
+failed in a measured run: the three mechanism checks (narrowing, invisible
+characters, prose skipping the scan), the four linear-scaling checks on runs the
+email pattern can absorb, and the 50,000-digit budget. An earlier run of the
+same experiment, with 11 tests, measured 8× the input costing 58–68× the time
+against a 20× ceiling, and the 50,000-digit scan at 2.64 s against 2.0 s.
+That last margin is the machine-dependent one.
 
 ## Observability
 
@@ -216,6 +345,12 @@ first byte, so when something fails mid-stream that id is the only thing a user
 can quote — it is stamped on the failure log line, and a test asserts the two
 match.
 
+Because a caller's id ends up in a response header and in every log line for
+the request, it is kept only if it is 1–128 characters of ASCII letters, digits
+and `. _ : -` (UUIDs, W3C trace ids and `traceparent` all fit). Anything else,
+such as a newline that would forge a log line, non-ASCII, or an oversized
+value, is replaced with a generated `req_…` id rather than failing the request.
+
 ## The provider integration
 
 The redaction algorithm was always well covered — every secret split at every
@@ -223,9 +358,10 @@ interior position, and character by character. What was **not** covered was the
 only class that runs in production.
 
 `AnthropicProvider.stream` was marked `# pragma: no cover - needs a key` and
-had never executed. Every one of the other tests drove a mock. So "253 tests
-passing" said nothing about the integration an operator actually uses, and the
-guardrail had never been demonstrated against a real provider response.
+had never executed. Every one of the other tests drove a mock. So the "253 tests
+passing" of that time said nothing about the integration an operator actually
+uses, and the guardrail had never been demonstrated against a real provider
+response.
 
 Two changes close that:
 
@@ -235,9 +371,9 @@ Two changes close that:
   error normalisation — against a stub implementing the SDK's streaming
   surface. If a future SDK release changes that shape, these fail, which is the
   point: they are a contract, not a mock of our own code. They also assert the
-  model id and output budget actually sent, sweep delta widths from 1 to 8
-  characters, and check that a mid-stream failure still flushes a *redacted*
-  tail.
+  model id and output budget actually sent, sweep delta widths of 1, 2, 3, 5
+  and 8 characters, and check that a mid-stream failure still flushes a
+  *redacted* tail.
 - **The default follows the environment.** With `LLM_PROVIDER` unset, a present
   `ANTHROPIC_API_KEY` now selects the real provider. Previously the documented
   run command served the scripted fixture even when a key was available, so

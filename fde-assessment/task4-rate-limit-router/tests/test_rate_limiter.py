@@ -40,8 +40,29 @@ def test_exactly_the_limit_is_allowed_and_one_more_is_not(limiter):
 
 def test_a_single_request_of_50001_is_rejected(limiter):
     """A request larger than the whole budget is refused on its own, not partially admitted."""
-    assert not limiter.try_consume("acme", 50_001).allowed
+    decision = limiter.try_consume("acme", 50_001)
+    assert not decision.allowed
     assert limiter.usage("acme") == 0
+    # Waiting cannot help, so it is reported as too large with no retry hint,
+    # not as an ordinary token refusal with retry_after 0.0 (retry now).
+    assert decision.reason == "too_large"
+    assert decision.retry_after_seconds is None
+
+
+def test_too_large_wins_over_an_ordinary_refusal_when_the_window_is_busy(limiter):
+    """With usage already in the window, a request over the whole budget is still too_large, not "tokens"."""
+    assert limiter.try_consume("acme", 30_000).allowed
+    decision = limiter.try_consume("acme", 60_000)
+    assert (decision.reason, decision.retry_after_seconds) == ("too_large", None)
+    assert limiter.usage("acme") == 30_000
+
+
+def test_batch_path_reports_too_large_identically(limiter):
+    """try_consume_many applies the same rule, and a too-large entry does not disturb its neighbours."""
+    first, big, last = limiter.try_consume_many([("acme", 10_000), ("acme", 50_001), ("acme", 40_000)])
+    assert first.allowed and last.allowed
+    assert (big.allowed, big.reason, big.retry_after_seconds) == (False, "too_large", None)
+    assert limiter.usage("acme") == 50_000
 
 
 def test_incremental_fill_to_the_exact_boundary(limiter):

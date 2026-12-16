@@ -22,15 +22,47 @@ from redactor import PATTERN, REPLACEMENT, find_matches, redact_complete
 
 
 def reference_matches(text: str) -> list[tuple[int, int, str]]:
-    """Spans found by the full alternation with no narrowing — the oracle."""
+    """Spans found by the full alternation with no narrowing — the oracle.
+
+    Applies the scan rule independently of ``find_matches``: a card candidate
+    that fails Luhn falls back to its 16-digit 4-4-4-4 reading, and otherwise
+    the scan resumes one character after its start, never after its end.
+    """
     out = []
-    for match in PATTERN.finditer(text):
-        if match.groupdict().get("card") is not None:
-            digits = re.sub(r"[^0-9]", "", match.group())
-            if not (13 <= len(digits) <= 19 and _luhn(digits)):
-                continue
-        out.append((match.start(), match.end(), match.group()))
+    position = 0
+    while (match := PATTERN.search(text, position)) is not None:
+        start, group = match.start(), match.group()
+        if match.groupdict().get("card") is None or _is_card(group):
+            out.append((start, match.end(), group))
+            position = match.end()
+        elif (four := _first_four_groups(group)) is not None and _is_card(four):
+            out.append((start, start + len(four), four))
+            position = start + len(four)
+        else:
+            position = start + 1
     return out
+
+
+_SEP = r"[ \-\u00a0\u2009\u2010\u2011\u2012\u2013\u202f\u2212]"
+_INVISIBLE = r"[\u00ad\u200b\u200c\u200d\u2060\ufeff]"
+_GROUP = rf"{_INVISIBLE}*(?:\d{_INVISIBLE}*){{4}}"
+
+
+def _first_four_groups(candidate: str) -> str | None:
+    """The 4-4-4-4 prefix of a 4-4-4-4-x candidate (x of 1-3 digits), else ``None``.
+
+    Invisible characters may follow any digit or separator, so the prefix is
+    found by shape rather than by slicing 19 characters.
+    """
+    shape = rf"({_GROUP}(?:{_SEP}{_GROUP}){{3}}){_SEP}{_INVISIBLE}*(?:\d{_INVISIBLE}*){{1,3}}"
+    match = re.fullmatch(shape, candidate)
+    return match.group(1) if match else None
+
+
+def _is_card(candidate: str) -> bool:
+    """The 13-19 digit window plus the independent Luhn check below."""
+    digits = re.sub(r"\D", "", candidate)
+    return 13 <= len(digits) <= 19 and _luhn(digits)
 
 
 def _luhn(digits: str) -> bool:
@@ -100,7 +132,7 @@ def test_digit_run_no_longer_takes_the_quadratic_email_path():
 # --------------------------------------------------------------------------
 # Randomised differential testing
 # --------------------------------------------------------------------------
-ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀"
+ALPHABET = string.ascii_letters + string.digits + " .-_@%+:/\t\n" + "é🚀" + "\u00a0\u202f\u2011\u2013\u2212" + "\u200b\u2060"
 
 SECRETS = [EMAIL, SSN, VISA, VISA_SPACED, MASTERCARD, AMEX,
            "a@b.cc", "x.y+z%1@sub.domain.co.uk", "987 65 4321", "4111-1111-1111-1111"]
@@ -146,9 +178,76 @@ def test_adversarial_at_sign_placements_agree():
         assert_equivalent("".join(chars))
 
 
+@pytest.mark.parametrize("prefix", ["", "a@b.cc "])
+@pytest.mark.parametrize(
+    "text, card",
+    [
+        ("Item 2 4111 1111 1111 1111 paid", "4111 1111 1111 1111"),      # lone digit cannot start a candidate
+        ("1234 4111 1111 1111 1111", "4111 1111 1111 1111"),             # rescan inside a rejected 4-4-4-4
+        ("1234 567890 4111 1111 1111 1111", "4111 1111 1111 1111"),      # rescan inside a rejected 4-6-x
+        ("Card 4111 1111 1111 1111 123 ok", "4111 1111 1111 1111"),      # 16-digit fallback
+        ("Card 6205 5000 0000 0000 004 ok", "6205 5000 0000 0000 004"),  # 19-digit reading kept
+    ],
+)
+def test_luhn_rejection_paths_agree_under_both_gates(prefix, text, card):
+    """Each way a rejected card candidate is retried, with and without an '@', so both narrowed patterns take it."""
+    assert_equivalent(prefix + text)
+    assert [span[2] for span in optimised_matches(prefix + text) if span[2] != "a@b.cc"] == [card]
+
+
+def _digit_group(rng: random.Random) -> str:
+    """A random 0-5 digit group, the shape of an expiry, CVV, quantity or reference."""
+    return "".join(rng.choice(string.digits) for _ in range(rng.randint(0, 5)))
+
+
+def test_random_cards_beside_digit_groups_agree():
+    """5000 cards and Luhn-failing runs glued to random digit groups, the input shape that needs the rescan."""
+    rng = random.Random(8675309)
+    cards = [VISA, VISA_SPACED, "4111-1111-1111-1111", AMEX, "3782 822463 10005",
+             "6205 5000 0000 0000 004", "1234 5678 9012 3456", "4222222222222"]
+    for _ in range(5000):
+        parts = [rng.choice(["", "a@b.cc ", "x "]), _digit_group(rng)]
+        for _ in range(rng.randint(1, 3)):
+            parts += [rng.choice([" ", "-", "", "/"]), rng.choice(cards),
+                      rng.choice([" ", "-", ""]), _digit_group(rng)]
+        assert_equivalent("".join(parts))
+
+
 @pytest.mark.parametrize("length", [1, 12, 13, 14, 15, 16, 17, 18, 19, 20, 25, 40])
 def test_every_card_length_boundary_agrees(length):
     """Around the 13-19 digit window, in both bare and separated forms."""
     for digits in ("4" * length, "4111111111111111"[:length].ljust(length, "1")):
         for text in (digits, f" {digits} ", "-".join([digits[i:i+4] for i in range(0, len(digits), 4)])):
             assert_equivalent(text)
+
+
+# Full-width, Arabic-Indic and Devanagari digits: \d matches all of them.
+UNICODE_DIGITS = "０１２３４５６７８９" + "٠١٢٣٤٥٦٧٨٩" + "०१२३४५६७८९"
+
+
+def to_script(text: str, zero: str) -> str:
+    """``text`` with its ASCII digits rewritten in the script whose zero is ``zero``."""
+    return "".join(chr(ord(zero) + int(c)) if c.isascii() and c.isdigit() else c for c in text)
+
+
+@pytest.mark.parametrize("zero", ["０", "٠", "०"], ids=["fullwidth", "arabic-indic", "devanagari"])
+@pytest.mark.parametrize(
+    "template",
+    [f"SSN {SSN} on file", f"card {VISA_SPACED} ok", f"pan {MASTERCARD}", f"amex {AMEX}.",
+     "order 1234567812345678 is not a card", f"two {SSN} and {VISA}"],
+)
+def test_non_ascii_digit_text_agrees_with_the_oracle(zero, template):
+    """Text whose only digits are non-ASCII gets the same spans as the full alternation.
+
+    The digit probe used to be ASCII ``[0-9]`` while the patterns use ``\\d``,
+    so these texts skipped the numeric scan entirely and nothing was redacted.
+    """
+    assert_equivalent(to_script(template, zero))
+
+
+def test_random_strings_with_unicode_digits_agree_with_the_oracle():
+    """2000 random strings mixing ASCII and non-ASCII digits with separators."""
+    rng = random.Random(20261211)
+    alphabet = string.digits + UNICODE_DIGITS + " -@.ab"
+    for _ in range(2000):
+        assert_equivalent("".join(rng.choice(alphabet) for _ in range(rng.randint(1, 60))))
