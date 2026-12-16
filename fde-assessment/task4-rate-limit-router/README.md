@@ -19,11 +19,17 @@ a secondary, and one standardized error shape for every failure.
 | `errors.py` | The single client-facing error shape |
 | `tokens_estimate.py` | Pre-flight token estimation, pluggable and script-aware |
 | `fake_upstream.py` | Fake primary/secondary endpoints with latency and failure injection |
+| `tests/conftest.py` | Temporary databases, a controllable clock, and a live-server helper |
 | `tests/test_rate_limiter.py` | Budgets, boundaries, eviction, persistence, races |
 | `tests/test_admission.py` | Group commit matches a serial oracle under concurrency |
+| `tests/test_admission_shutdown.py` | Cancellation resolves every waiting caller rather than abandoning it |
 | `tests/test_concurrency.py` | The in-flight ceiling, isolation, and bookkeeping |
 | `tests/test_concurrency_e2e.py` | The gateway applies the ceiling and never leaks a slot |
 | `tests/test_tenants.py` | Key resolution, tiers, overrides, and that keys never leak |
+| `tests/test_env_settings.py` | Numeric environment settings refuse values that cannot work |
+| `tests/test_env_limits.py` | Configuration reaches the quota the gateway consults |
+| `tests/test_requests_dimension_e2e.py` | The request-count budget sheds over HTTP, not just in unit tests |
+| `tests/test_import_contract.py` | Importing the module builds no application |
 | `tests/test_router.py` | Failover triggers, timeout precision, flapping, sanitisation |
 | `tests/test_circuit_breaker.py` | State transitions and traffic-driven recovery |
 | `tests/test_tokens_estimate.py` | Estimator contract and script-aware charging |
@@ -46,30 +52,28 @@ source .venv/bin/activate
 uvicorn app:app --port 8080
 ```
 
-Already ran `../../setup.sh`? Use `source ../../.venv/bin/activate` in each
-terminal instead of creating a project venv.
+Environment: `RATE_LIMIT_DB` (default `rate_limit.sqlite3`),
+`RATE_LIMIT_WINDOW_SECONDS` (60), `PROVIDER_TIMEOUT_MS` (3000), `PRIMARY_URL`,
+`SECONDARY_URL`, `TENANTS_FILE`, and `RATE_LIMIT_TOKENS`.
 
-Environment:
+`RATE_LIMIT_TOKENS` sets the token budget of the built-in demo tenants, which
+is the only way to ask for a budget small enough to exhaust by hand. When
+`TENANTS_FILE` is set that file is authoritative on its tenants' quotas and the
+variable is ignored, with a warning saying so — setting both and silently
+getting one of them is how an operator ends up debugging the wrong limit. An
+unparseable or non-positive value refuses to start rather than quietly running
+on a figure nobody chose.
 
-| Variable | Default | Effect |
-| --- | --- | --- |
-| `RATE_LIMIT_DB` | `rate_limit.sqlite3` | SQLite file, relative to the working directory |
-| `RATE_LIMIT_WINDOW_SECONDS` | `60` | Sliding-window length |
-| `TENANTS_FILE` | unset | Tenant/quota JSON (see below); unset uses the demo tenants and logs a warning |
-| `PROVIDER_TIMEOUT_MS` | `3000` | Per-attempt provider deadline |
-| `PRIMARY_URL` / `SECONDARY_URL` | `http://127.0.0.1:9100/{primary,secondary}/v1/complete` | Provider endpoints |
-| `PROVIDER_MAX_CONNECTIONS` / `PROVIDER_MAX_KEEPALIVE` | `100` / `20` | Provider connection pool |
-| `RATE_LIMIT_TOKENS` | `50000` | The limiter's fallback token limit. The HTTP gateway always applies the tenant's own quota instead, so this does **not** change what `/v1/complete` admits; quotas come from `TENANTS_FILE`. |
-
-The numeric settings are checked when the app starts. A value that does not
-parse, is not finite (`nan`, `inf`), or is below its minimum stops startup with
-an error naming the variable: at least 1 for the token limit, timeout and pool
-size, 0 for keep-alive, and more than 0 for the window. An empty value counts
-as unset.
-
-The demo tenants are `key-acme` (tier `pro`: 50,000 tokens and 300 requests per
-window, 16 in flight) and `key-globex` (tier `free`: 10,000 tokens, 60 requests,
-4 in flight).
+It is worth recording why this needed fixing, because the shape of the bug is
+more instructive than the bug. The variable *was* being read — into
+`RateLimiter.limit_tokens` — and then discarded on every request, because
+`_limits_for` prefers a per-tenant quota whenever one is passed and the HTTP
+path always passes one. So the knob moved nothing, the README documented it
+anyway, and the entire test suite passed, because every test that cared about
+limits injected a limiter or a quota directly and none of them went through the
+path an operator actually configures. The regression test for it
+(`tests/test_env_limits.py`) therefore sets the environment variable and nothing
+else.
 
 ```bash
 curl -sX POST localhost:8080/v1/complete \

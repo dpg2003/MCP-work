@@ -19,6 +19,9 @@ downstream server is never contacted.
 | `tests/test_revocation.py` | Revocation file parsing, live reload, and refusal through the gateway |
 | `tests/test_tokens.py` | The token scheme itself |
 | `tests/test_correlation.py` | Request ids: generated or honoured, forwarded downstream, on every log line |
+| `tests/test_hardening.py` | Every size and batch cap at, just under, and just over the boundary |
+| `tests/test_token_cli.py` | The `mint-token` CLI the quickstart depends on |
+| `tests/test_import_contract.py` | Importing the module builds no application |
 
 See the [root README](../../README.md) for the per-function reference.
 

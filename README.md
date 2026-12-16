@@ -39,9 +39,9 @@ A full run takes about a minute (measured: 56 s on four cores). Output:
 
 ```
 ===== documentation coverage =====
-source           280/ 280 (100.0%)  [enforced]
-test support     186/ 186 (100.0%)  [enforced]
-test functions   531/ 531 (100.0%)  [enforced]
+source           283/ 283 (100.0%)  [enforced]
+test support     205/ 205 (100.0%)  [enforced]
+test functions   585/ 585 (100.0%)  [enforced]
 
 documentation check passed
 source            53/  53 (100.0%)  [enforced]
@@ -65,14 +65,14 @@ configuration check passed (7 configs, all paths resolve)
 ===== task1-mcp-server =====
 ........................................................................ [ 98%]
 .                                                                        [100%]
-73 passed in 23.30s
+73 passed in 20.75s
 
 ===== task2-security-gateway =====
 ........................................................................ [ 27%]
 ........................................................................ [ 54%]
 ........................................................................ [ 82%]
 ...............................................                          [100%]
-263 passed in 3.77s
+278 passed in 5.37s
 
 ===== task3-pii-redaction-gateway =====
 ........................................................................ [ 12%]
@@ -84,7 +84,7 @@ configuration check passed (7 configs, all paths resolve)
 ........................................................................ [ 87%]
 ........................................................................ [ 99%]
 .                                                                        [100%]
-577 passed in 6.68s
+583 passed in 7.93s
 
 ===== task4-rate-limit-router =====
 ........................................................................ [ 28%]
@@ -101,7 +101,7 @@ The three documentation blocks cover `fde-assessment/`, `tools/` and `bench/`,
 in that order. The tooling block tests the matrix runner's own bookkeeping and
 the configuration checker.
 
-**1,170 service tests** (73 + 263 + 577 + 257), plus 24 tooling tests. The tests need no network access and no
+**1,232 service tests** (73 + 278 + 583 + 298), plus 24 tooling tests. The tests need no network access and no
 API key; only `./setup.sh` downloads anything.
 
 Separately, [`ASSESSMENT_RESULTS.md`](ASSESSMENT_RESULTS.md) is the assessment
@@ -130,10 +130,10 @@ README also shows a standalone setup from its own `requirements.txt`.
 
 | Project | Run command (from the project folder, venv active) | Tests |
 | --- | --- | --- |
-| `task1-mcp-server` | `python server.py` | 62 |
-| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `GATEWAY_TOKEN_SECRET=<at least 32 bytes> uvicorn gateway:app --port 9000` (no default secret; see [its README](fde-assessment/task2-security-gateway/README.md#run-it)) | 171 |
-| `task3-pii-redaction-gateway` | `uvicorn app:app --port 8000` | 451 |
-| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 227 |
+| `task1-mcp-server` | `python server.py` | 73 |
+| `task2-security-gateway` | `uvicorn downstream:app --port 9001` + `GATEWAY_TOKEN_SECRET=<at least 32 bytes> uvicorn gateway:app --port 9000` (no default secret; see [its README](fde-assessment/task2-security-gateway/README.md#run-it)) | 278 |
+| `task3-pii-redaction-gateway` | `uvicorn app:app --port 8000` | 583 |
+| `task4-rate-limit-router` | `uvicorn fake_upstream:app --port 9100` + `uvicorn app:app --port 8080` | 298 |
 
 ---
 

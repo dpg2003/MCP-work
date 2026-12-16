@@ -108,7 +108,7 @@ class MalformedFrameReporter:
         return None
 
     @property
-    def last_context(self) -> Any:  # pragma: no cover - passthrough for the dispatcher
+    def last_context(self) -> Any:
         """Sender context of the last item, forwarded from the wrapped stream.
 
         The dispatcher reads this to restore ``contextvars`` across the task

@@ -358,10 +358,17 @@ def test_the_downstream_url_comes_from_the_environment(monkeypatch, raw, expecte
 
 
 def test_the_gateway_will_not_load_with_a_bad_downstream_url():
-    """``uvicorn gateway:app`` builds the app at import, so a bad URL stops it at startup."""
+    """``uvicorn gateway:app`` resolves the attribute, so a bad URL stops it at startup.
+
+    The app is built on first access to ``gateway.app`` rather than at import,
+    so that a plain ``import gateway`` has no side effects. The fail-fast
+    property is unchanged -- ``uvicorn gateway:app`` reads that attribute, which
+    is what this reproduces -- but it is checked where the build happens.
+    """
     env = {**os.environ, "DOWNSTREAM_URL": "localhost:9001/mcp"}
     result = subprocess.run(
-        [sys.executable, "-c", "import gateway"], cwd=str(Path(gateway.__file__).parent),
+        [sys.executable, "-c", "import gateway; gateway.app"],
+        cwd=str(Path(gateway.__file__).parent),
         env=env, capture_output=True, text=True, timeout=60, check=False,
     )
     assert result.returncode != 0

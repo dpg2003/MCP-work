@@ -283,7 +283,10 @@ def parse_authorization_header(header: str | None) -> Principal:
     return verify(credentials)
 
 
-if __name__ == "__main__":  # pragma: no cover - developer convenience
+# Minting CLI. Not merely a convenience: the README's quickstart opens with
+# TOKEN=$(python tokens.py viewer), so this is part of the documented path and
+# is covered by tests/test_token_cli.py.
+if __name__ == "__main__":
     import sys
 
     role = sys.argv[1] if len(sys.argv) > 1 else VIEWER_ROLE

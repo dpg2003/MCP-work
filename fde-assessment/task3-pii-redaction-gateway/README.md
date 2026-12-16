@@ -20,6 +20,7 @@ pattern is split across chunk boundaries, and without buffering the response.
 | `tests/test_anthropic_contract.py` | The real `AnthropicProvider.stream` against a stub of the SDK surface |
 | `tests/test_observability.py` | Request ids on responses and on the failure log; the prompt-size cap |
 | `tests/test_auth.py` | The optional `X-API-Key` check: 401s, ordering before validation, env configuration |
+| `tests/test_import_contract.py` | Importing the module builds no application |
 
 See the [root README](../../README.md) for the per-function reference.
 
