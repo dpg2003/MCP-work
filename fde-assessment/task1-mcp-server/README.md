@@ -15,6 +15,7 @@ guaranteed stdout purity.
 | `tests/conftest.py` | `StdioClient` — a raw JSON-RPC client that drives the server as a subprocess |
 | `tests/test_tools.py` | Validation and tool behaviour, over the wire |
 | `tests/test_transport.py` | stdout purity, malformed envelopes, pipelined concurrency |
+| `tests/test_internal_errors.py` | Unexpected failures become -32603 and leak nothing to the client |
 
 See the [root README](../../README.md) for the per-function reference.
 
