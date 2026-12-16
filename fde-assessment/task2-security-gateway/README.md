@@ -15,6 +15,8 @@ downstream server is never contacted.
 | `tests/conftest.py` | Wires the gateway to the mock downstream over an in-process ASGI transport |
 | `tests/test_gateway.py` | Policy, auth failures, malformed payloads, batches, downstream failures |
 | `tests/test_tokens.py` | The token scheme itself |
+| `tests/test_hardening.py` | Every size and batch cap at, just under, and just over the boundary |
+| `tests/test_import_contract.py` | Importing the module builds no application |
 
 See the [root README](../../README.md) for the per-function reference.
 

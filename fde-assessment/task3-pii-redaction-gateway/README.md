@@ -14,6 +14,12 @@ pattern is split across chunk boundaries, and without buffering the response.
 | `tests/conftest.py` | PII samples, chunking helpers, and a live-server context manager |
 | `tests/test_redactor.py` | Split-point coverage, false positives, unicode, memory bounds, the differential oracle |
 | `tests/test_gateway_stream.py` | HTTP streaming, TTFT, upstream failures |
+| `tests/test_pattern_equivalence.py` | The combined pattern matches what the individual patterns do |
+| `tests/test_partial_equivalence.py` | The hold heuristic never settles text a full match would redact |
+| `tests/test_performance_properties.py` | Throughput scaling and the absence of quadratic backtracking |
+| `tests/test_anthropic_contract.py` | The real provider's streaming contract, against a stubbed SDK |
+| `tests/test_observability.py` | Request logging and redaction counters |
+| `tests/test_import_contract.py` | Importing the module builds no application |
 
 See the [root README](../../README.md) for the per-function reference.
 
